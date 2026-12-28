@@ -1,41 +1,42 @@
-import React from 'react';
 import { requireProjectAccess } from '@/lib/security';
-import { 
-  getPipelines, 
-  getLeads, 
-  getTags, 
-  getOrigins, 
-  getLostStatuses 
-} from '@/app/actions/crm';
+import { getPipelines, getLeads, getTags, getOrigins, getLostStatuses } from '@/app/actions/crm';
 import { KanbanBoard } from './kanban-board';
 
 interface Props {
   params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
-
 export const dynamic = 'force-dynamic';
 
-export default async function ProjectKanbanPage({ params }: Props) {
+export default async function ProjectKanbanPage({ params, searchParams }: Props) {
   const { id: projectId } = await params;
-  
-  // 1. Valida acesso ao projeto
   await requireProjectAccess(projectId);
-
-  // 2. Busca dados necessários no servidor
-  const pipelines = await getPipelines(projectId);
-  const leads = await getLeads(projectId, { status: 'OPEN' });
-  const tags = await getTags(projectId);
-  const origins = await getOrigins(projectId);
-  const lostStatuses = await getLostStatuses(projectId);
-
+  const query = await searchParams;
+  const read = (key: string) => (typeof query[key] === 'string' ? query[key] : '');
+  const filters = {
+    owner: read('owner'),
+    source: read('source'),
+    period: ['7', '30', '90'].includes(read('period')) ? read('period') : '',
+  };
+  const [pipelines, leads, tags, origins, lostStatuses] = await Promise.all([
+    getPipelines(projectId),
+    getLeads(projectId, { status: 'OPEN' }),
+    getTags(projectId),
+    getOrigins(projectId),
+    getLostStatuses(projectId),
+  ]);
   return (
     <KanbanBoard
+      key={JSON.stringify([projectId, read('pipeline'), filters])}
       projectId={projectId}
-      initialPipelines={pipelines as any}
-      initialLeads={leads as any}
+      initialPipelines={pipelines}
+      initialLeads={leads}
       tags={tags}
       origins={origins}
       lostStatuses={lostStatuses}
+      pipelineId={read('pipeline')}
+      initialFilters={filters}
+      now={new Date().getTime()}
     />
   );
 }

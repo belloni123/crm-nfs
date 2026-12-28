@@ -54,7 +54,7 @@ export function ProjectSwitcher({ currentProjectName, currentProjectId, projects
       </button>
 
       {isOpen && (
-        <div className="absolute left-0 right-0 mt-1 bg-[#0f1811] border border-[rgba(255,255,255,0.08)] rounded-lg shadow-2xl z-50 py-1 max-h-60 overflow-y-auto backdrop-blur-md">
+        <div className="absolute left-0 right-0 mt-1 bg-bg-elevated border border-[rgba(255,255,255,0.08)] rounded-lg shadow-2xl z-50 py-1 max-h-60 overflow-y-auto backdrop-blur-md">
           {projects.map((p) => (
             <button
               key={p.id}

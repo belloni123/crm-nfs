@@ -1,32 +1,27 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useSyncExternalStore } from 'react';
 import { Sun, Moon } from 'lucide-react';
 
 interface ThemeToggleProps {
   variant?: 'compact' | 'full';
 }
 
-export function ThemeToggle({ variant = 'compact' }: ThemeToggleProps) {
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+function subscribeTheme(refresh: () => void) {
+  const observer = new MutationObserver(refresh);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  return () => observer.disconnect();
+}
 
-  // Inicializa o tema no client-side
-  useEffect(() => {
-    const savedTheme = localStorage.getItem('theme') as 'dark' | 'light' | null;
-    if (savedTheme) {
-      setTheme(savedTheme);
-    } else {
-      // Se não houver preferência, verifica atributo data-theme ou padrão do sistema
-      const currentTheme = document.documentElement.getAttribute('data-theme') as 'dark' | 'light' | null;
-      if (currentTheme) {
-        setTheme(currentTheme);
-      }
-    }
-  }, []);
+export function ThemeToggle({ variant = 'compact' }: ThemeToggleProps) {
+  const theme = useSyncExternalStore(
+    subscribeTheme,
+    () => document.documentElement.getAttribute('data-theme') || 'dark',
+    () => 'dark'
+  );
 
   const toggleTheme = () => {
     const newTheme = theme === 'dark' ? 'light' : 'dark';
-    setTheme(newTheme);
     localStorage.setItem('theme', newTheme);
     document.documentElement.setAttribute('data-theme', newTheme);
   };
@@ -59,7 +54,7 @@ export function ThemeToggle({ variant = 'compact' }: ThemeToggleProps) {
       className="p-2 rounded-lg bg-glass-2 hover:bg-glass-4 border border-border-subtle hover:border-text-secondary text-text-secondary hover:text-text-primary transition-all duration-150 flex items-center justify-center cursor-pointer"
     >
       {theme === 'dark' ? (
-        <Sun className="h-4 w-4 text-amber-400 animate-pulse" />
+        <Sun className="h-4 w-4 text-amber-400" />
       ) : (
         <Moon className="h-4 w-4 text-blue-500" />
       )}

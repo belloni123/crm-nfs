@@ -685,7 +685,7 @@ export async function getLeads(
         }
       },
       tasks: {
-        where: { status: 'PENDING' },
+        where: { status: filters?.status === 'OPEN' ? { in: ['PENDING', 'IN_PROGRESS'] } : 'PENDING' },
       },
     },
   });
@@ -779,6 +779,7 @@ export async function createLead(
   projectId: string,
   data: {
     name: string;
+    preserveExistingOpportunity?: boolean;
     email?: string;
     phone?: string;
     company?: string;
@@ -829,6 +830,14 @@ export async function createLead(
   }
 
   if (lead) {
+    if (data.preserveExistingOpportunity) {
+      const existing = await prisma.pipelineEntry.findUnique({
+        where: { leadId_pipelineId: { leadId: lead.id, pipelineId } },
+        select: { id: true },
+      });
+      if (existing) return { id: lead.id, duplicate: true as const };
+    }
+
     const updateData: any = {};
     if (!lead.email && normalizedEmail) updateData.email = normalizedEmail;
     if (!lead.phone && normalizedPhone) updateData.phone = normalizedPhone;
@@ -905,6 +914,9 @@ export async function createLead(
         content
       }
     });
+  } else if (data.preserveExistingOpportunity) {
+    // Uma inscrição simultânea pode ter criado o vínculo desde a primeira consulta.
+    return { id: lead.id, duplicate: true as const };
   } else {
     await prisma.pipelineEntry.update({
       where: {

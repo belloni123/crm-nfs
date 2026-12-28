@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { CustomFieldInput } from '@/components/custom-field-input';
-import Link from 'next/link';
+import { BoardView } from './board-view';
+import type { CommercialFilters } from '@/lib/commercial';
 import { stageOutcome } from '@/lib/opportunity';
 import { useRouter } from 'next/navigation';
 import { startWhatsAppConversation } from '@/app/actions/whatsapp';
@@ -20,29 +21,25 @@ import {
   updateLeadCustomFieldValues
 } from '@/app/actions/crm';
 import { 
-  Plus, 
-  DollarSign, 
   Calendar, 
   MessageSquare, 
   CheckCircle2, 
   Circle, 
+  Archive,
   Trash2, 
   X, 
   Clock, 
-  Paperclip,
-  Tag as TagIcon,
-  HelpCircle,
   AlertCircle,
   User,
-  PlusCircle,
-  ArrowRight,
-  TrendingDown,
-  ChevronRight,
   FileText,
   Loader2,
   CheckSquare,
   ExternalLink
 } from 'lucide-react';
+
+function showDialog(node: HTMLDialogElement | null) {
+  if (node && !node.open) node.showModal();
+}
 
 interface Tag {
   id: string;
@@ -50,20 +47,20 @@ interface Tag {
   color: string;
 }
 
-interface Stage {
+export interface Stage {
   id: string;
   name: string;
   order: number;
   color: string;
 }
 
-interface Pipeline {
+export interface Pipeline {
   id: string;
   name: string;
   stages: Stage[];
 }
 
-interface Lead {
+export interface Lead {
   id: string;
   name: string;
   company: string | null;
@@ -71,12 +68,17 @@ interface Lead {
   phone: string | null;
   priority: string;
   tags: Tag[];
-  tasks: { id: string }[];
+  tasks: { id: string; title:string; dueDate: Date|null }[];
+  createdAt: Date;
+  assignedUserId?: string|null;
+  assignedUser?: {name:string|null;email:string}|null;
+  originId?: string|null;
   origin?: { name: string } | null;
   pipelineEntries: Array<{
     id: string;
     pipelineId: string;
     stageId: string;
+    updatedAt: Date;
     value: number;
     status: string;
     lostStatusId: string | null;
@@ -108,6 +110,9 @@ interface CustomField {
 }
 
 interface KanbanBoardProps {
+  initialFilters: CommercialFilters;
+  pipelineId:string;
+  now:number;
   projectId: string;
   initialPipelines: Pipeline[];
   initialLeads: Lead[];
@@ -116,7 +121,8 @@ interface KanbanBoardProps {
   lostStatuses: LostStatus[];
 }
 
-export function KanbanBoard({ 
+export function KanbanBoard({
+  initialFilters, pipelineId, now,
   projectId, 
   initialPipelines, 
   initialLeads, 
@@ -127,16 +133,27 @@ export function KanbanBoard({
   const router = useRouter();
   const [isStartingChat, setIsStartingChat] = useState(false);
   const [pipelines] = useState<Pipeline[]>(initialPipelines);
-  const [activePipeline, setActivePipeline] = useState<Pipeline | null>(pipelines[0] || null);
+  const [activePipeline, setActivePipeline] = useState<Pipeline | null>(pipelines.find(p=>p.id===pipelineId) || pipelines[0] || null);
   
   // Leads do funil ativo
   const [leads, setLeads] = useState<Lead[]>(initialLeads);
-  const [dragOverStageId, setDragOverStageId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(new Set<string>());
+  const [message, setMessage] = useState('');
+  const [clock,setClock] = useState(now);
+  useEffect(()=>{
+    const timer=setInterval(()=>setClock(Date.now()),60000);
+    return ()=>clearInterval(timer);
+  },[]);
+  useEffect(()=>{
+    if(!message)return;
+    const timer=setTimeout(()=>setMessage(''),4000);
+    return ()=>clearTimeout(timer);
+  },[message]);
 
   // Flattened board items computed for the active pipeline
   const boardItems = React.useMemo(() => {
     if (!activePipeline) return [];
-    // A movimentação otimista muda stageId antes de atualizar a relação stage.
+    // O stageId reflete a última mudança confirmada pelo servidor.
     const openStages = new Set(activePipeline.stages.filter(s => stageOutcome(s.name) === 'OPEN').map(s => s.id));
     return leads.map(lead => {
       const entry = lead.pipelineEntries?.find(e => e.pipelineId === activePipeline.id);
@@ -144,6 +161,7 @@ export function KanbanBoard({
       return {
         ...lead,
         stageId: entry.stageId,
+        updatedAt: entry.updatedAt,
         value: entry.value,
         status: entry.status,
         lostStatusId: entry.lostStatusId,
@@ -155,7 +173,7 @@ export function KanbanBoard({
   // Modais de Criação e Detalhes
   const [showAddModal, setShowAddModal] = useState(false);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
-  const [leadDetail, setLeadDetail] = useState<any | null>(null);
+  const [leadDetail, setLeadDetail] = useState<Awaited<ReturnType<typeof getLeadById>>>(null);
 
   // Active entry inside the lead detail modal
   const activeEntry = React.useMemo(() => {
@@ -197,19 +215,27 @@ export function KanbanBoard({
   const [editEmail, setEditEmail] = useState('');
   const [editOriginId, setEditOriginId] = useState('');
 
-  // Recarrega leads se trocar o pipeline (se houver mais de um)
   const activeStages = activePipeline ? activePipeline.stages : [];
 
   // ==========================================
   // CARREGAR DETALHES DO LEAD
   // ==========================================
-  const loadLeadDetails = async (leadId: string) => {
+  const detailRequest = React.useRef(0);
+  const loadLeadDetails = React.useCallback(async (leadId: string) => {
     try {
-      const detail = await getLeadById(projectId, leadId);
+      const request = ++detailRequest.current;
+      const [detail, fields] = await Promise.all([
+        getLeadById(projectId, leadId),
+        getLeadCustomFields(projectId, leadId),
+      ]);
+      if (request !== detailRequest.current) return;
       setLeadDetail(detail);
+      if (detail) {
+        const tasks=detail.tasks.filter(t=>t.status==='PENDING'||t.status==='IN_PROGRESS');
+        setLeads(current=>current.map(lead=>lead.id===leadId?{...lead,tasks}:lead));
+      }
       
       // Carrega campos personalizados
-      const fields = await getLeadCustomFields(projectId, leadId);
       setCustomFields(fields as any);
       
       const fieldValues: Record<string, string> = {};
@@ -231,113 +257,54 @@ export function KanbanBoard({
       }
     } catch (err) {
       console.error('Erro ao buscar detalhes do lead:', err);
+      setMessage('Não foi possível carregar a ficha. Tente abrir o cartão de novo.');
     }
-  };
+  }, [projectId,activePipeline]);
 
   useEffect(() => {
     if (selectedLeadId) {
-      loadLeadDetails(selectedLeadId);
+      void loadLeadDetails(selectedLeadId);
     } else {
+      detailRequest.current++;
       setLeadDetail(null);
       setCustomFields([]);
+      setIsEditingBaseLead(false);
+      setNewComment('');
+      setNewTaskTitle('');
+      setNewTaskDue('');
+      setNewTaskTime('');
     }
-  }, [selectedLeadId]);
+  }, [selectedLeadId,loadLeadDetails]);
 
   // ==========================================
-  // DRAG & DROP NATIVO
-  // ==========================================
-  
-  const handleDragStart = (e: React.DragEvent, leadId: string) => {
-    e.dataTransfer.setData('text/plain', leadId);
-  };
-
-  const handleDragOver = (e: React.DragEvent, stageId: string) => {
-    e.preventDefault();
-    setDragOverStageId(stageId);
-  };
-
-  const handleDragLeave = () => {
-    setDragOverStageId(null);
-  };
-
-  // Um erro de gravação não deve desfazer os outros movimentos da sessão.
-  const restoreEntry = (lead: Lead | undefined, pipelineId: string, targetStageId: string) => {
-    const previous = lead?.pipelineEntries.find(e => e.pipelineId === pipelineId);
-    if (!previous) return;
-    setLeads(current => current.map(item => item.id !== lead?.id ? item : {
-      ...item,
-      pipelineEntries: item.pipelineEntries.map(entry =>
-        entry.pipelineId === pipelineId && entry.stageId === targetStageId ? previous : entry
-      )
-    }));
-    alert('Não foi possível confirmar a mudança. Atualize o quadro e confira a etapa antes de tentar novamente.');
-  };
-
-  const handleDrop = async (e: React.DragEvent, targetStageId: string) => {
-    e.preventDefault();
-    setDragOverStageId(null);
-    const leadId = e.dataTransfer.getData('text/plain');
-    if (!leadId || !activePipeline) return;
-
-    const leadObj = leads.find(l => l.id === leadId);
-    if (!leadObj) return;
-
-    const targetStage = activeStages.find(s => s.id === targetStageId);
-    
-    // Se soltou no estágio de perda, exibe modal de registrar motivo de perda
-    if (targetStage && /perdido|lost/i.test(targetStage.name)) {
-      setSelectedLossReasonId(lostStatuses[0]?.id || '');
-      setLossConfirm({ leadId, targetStageId });
+  // Arraste e menu usam a mesma operação. Aguardamos a gravação antes de retirar o cartão.
+  const move = async (leadId:string, targetStageId:string, confirmLoss=false) => {
+    const item=boardItems.find(l=>l.id===leadId);
+    const stage=activeStages.find(s=>s.id===targetStageId);
+    if(!item || !stage || !activePipeline || item.stageId===targetStageId || busy.has(leadId))return;
+    const loss=stageOutcome(stage.name)==='LOST';
+    if(loss && !confirmLoss){
+      setSelectedLossReasonId('');
+      setLossConfirm({leadId,targetStageId});
       return;
     }
-
-    // Caso contrário, move normalmente
-    // Otimista
-    setLeads(current => current.map(l => {
-      if (l.id === leadId) {
-        const updatedEntries = l.pipelineEntries.map(entry =>
-          entry.pipelineId === activePipeline.id ? { ...entry, stageId: targetStageId } : entry
-        );
-        return { ...l, pipelineEntries: updatedEntries };
+    setBusy(old=>new Set(old).add(leadId));
+    const currentId=activePipeline.id;
+    try {
+      if(loss){
+        await updateLead(projectId,leadId,{pipelineId:currentId,stageId:targetStageId,status:'LOST',lostStatusId:selectedLossReasonId||null});
+        setLossConfirm(null);
+      }else{
+        await moveLead(projectId,leadId,currentId,targetStageId);
       }
-      return l;
-    }));
-    try {
-      await moveLead(projectId, leadId, activePipeline.id, targetStageId);
-    } catch (err) {
-      console.error(err);
-      restoreEntry(leadObj, activePipeline.id, targetStageId);
-    }
-  };
-
-  // Salvar a perda com o motivo
-  const handleSaveLoss = async () => {
-    if (!lossConfirm || !activePipeline) return;
-    const { leadId, targetStageId } = lossConfirm;
-
-    setLossConfirm(null);
-
-    try {
-      // Atualiza localmente mudando o status da participação no pipeline ativo para LOST
-      setLeads(current => current.map(l => {
-        if (l.id === leadId) {
-          const updatedEntries = l.pipelineEntries.map(e =>
-            e.pipelineId === activePipeline.id ? { ...e, status: 'LOST', stageId: targetStageId, lostStatusId: selectedLossReasonId } : e
-          );
-          return { ...l, pipelineEntries: updatedEntries };
-        }
-        return l;
-      }));
-
-      await updateLead(projectId, leadId, {
-        stageId: targetStageId,
-        status: 'LOST',
-        lostStatusId: selectedLossReasonId || null,
-        pipelineId: activePipeline.id
-      });
-    } catch (err) {
-      console.error(err);
-      restoreEntry(leads.find(l => l.id === leadId), activePipeline.id, targetStageId);
+      setLeads(old=>old.map(l=>l.id!==leadId?l:{...l,pipelineEntries:l.pipelineEntries.map(e=>
+        e.pipelineId!==currentId?e:{...e,stageId:targetStageId,updatedAt:new Date(),status:loss?'LOST':e.status}
+      )}));
+      setMessage(item.name+' · '+stage.name);
+    }catch{
+      alert('Não foi possível confirmar a mudança. Atualize o quadro antes de tentar novamente.');
+    }finally{
+      setBusy(old=>{const next=new Set(old);next.delete(leadId);return next});
     }
   };
 
@@ -358,11 +325,14 @@ export function KanbanBoard({
     setShowAddModal(true);
   };
 
+  const [saving, setSaving] = useState(false);
   const handleCreateLead = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activePipeline) return;
+    if (!activePipeline || saving) return;
+    setSaving(true);
     try {
       const created = await createLead(projectId, {
+        preserveExistingOpportunity: true,
         name: newName,
         email: newEmail || undefined,
         phone: newPhone || undefined,
@@ -374,64 +344,22 @@ export function KanbanBoard({
         tags: newLeadTags
       });
 
-      // Busca a origem no objeto local para exibir no card
-      const selectedOrigin = origins.find(o => o.id === newOriginId);
-      
-      const newLeadObj: Lead = {
-        id: created.id,
-        name: created.name,
-        company: created.company,
-        email: created.email,
-        phone: created.phone,
-        priority: created.priority,
-        tags: tags.filter(t => newLeadTags.includes(t.id)),
-        tasks: [],
-        origin: selectedOrigin ? { name: selectedOrigin.name } : null,
-        pipelineEntries: [
-          {
-            id: 'temp-' + Date.now(),
-            pipelineId: activePipeline.id,
-            stageId: newStageId,
-            value: parseFloat(newValue) || 0.0,
-            status: 'ACTIVE',
-            lostStatusId: null
-          }
-        ]
-      };
-
-      // Se o lead já existia na lista local (mesmo email/telefone), mescla ele, caso contrário adiciona
-      const existsIndex = leads.findIndex(l => l.id === created.id);
-      if (existsIndex >= 0) {
-        const updatedLeads = [...leads];
-        const existingLead = updatedLeads[existsIndex];
-        const otherEntries = existingLead.pipelineEntries?.filter(e => e.pipelineId !== activePipeline.id) || [];
-        updatedLeads[existsIndex] = {
-          ...existingLead,
-          name: created.name,
-          company: created.company,
-          email: created.email,
-          phone: created.phone,
-          priority: created.priority,
-          tags: tags.filter(t => [...(existingLead.tags || []).map(tg => tg.id), ...newLeadTags].includes(t.id)),
-          pipelineEntries: [
-            ...otherEntries,
-            {
-              id: 'temp-' + Date.now(),
-              pipelineId: activePipeline.id,
-              stageId: newStageId,
-              value: parseFloat(newValue) || 0.0,
-              status: 'ACTIVE',
-              lostStatusId: null
-            }
-          ]
-        };
-        setLeads(updatedLeads);
-      } else {
-        setLeads([newLeadObj, ...leads]);
+      if ('duplicate' in created) {
+        alert('Já existe uma oportunidade para este e-mail ou telefone neste funil. Consulte a ficha em Leads para editar ou reabrir. O cadastro existente foi preservado.');
+        return;
       }
+      const fresh=await getLeadById(projectId,created.id);
+      if(fresh){
+        const item={...fresh,tasks:fresh.tasks.filter(t=>t.status==='PENDING'||t.status==='IN_PROGRESS')};
+        setLeads(old=>[item,...old.filter(l=>l.id!==created.id)]);
+      }
+      setMessage('Oportunidade salva · '+created.name);
       setShowAddModal(false);
     } catch (err) {
       console.error('Erro ao criar lead:', err);
+      alert('Não foi possível confirmar o cadastro. Atualize o quadro antes de tentar novamente.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -476,8 +404,6 @@ export function KanbanBoard({
       setNewTaskTime('');
       loadLeadDetails(selectedLeadId);
       
-      // Atualiza contador de tarefas no card principal
-      setLeads(leads.map(l => l.id === selectedLeadId ? { ...l, tasks: [...l.tasks, { id: 'new' }] } : l));
     } catch (err) {
       console.error(err);
     }
@@ -490,12 +416,6 @@ export function KanbanBoard({
       await updateTask(projectId, taskId, { status: targetStatus });
       loadLeadDetails(selectedLeadId);
 
-      // Atualiza contador local se foi finalizada
-      if (targetStatus === 'COMPLETED') {
-        setLeads(leads.map(l => l.id === selectedLeadId ? { ...l, tasks: l.tasks.slice(0, -1) } : l));
-      } else {
-        setLeads(leads.map(l => l.id === selectedLeadId ? { ...l, tasks: [...l.tasks, { id: 'task' }] } : l));
-      }
     } catch (err) {
       console.error(err);
     }
@@ -570,10 +490,10 @@ export function KanbanBoard({
       });
 
       // Reflete as mudanças no board local
-      setLeads(leads.map(l => {
+      setLeads(current=>current.map(l => {
         if (l.id === selectedLeadId) {
           const updatedEntries = l.pipelineEntries.map(e =>
-            e.pipelineId === activePipeline.id ? { ...e, value: parseFloat(editValue as any) || 0.0 } : e
+            e.pipelineId === activePipeline.id ? { ...e, value: parseFloat(editValue as any) || 0.0, updatedAt:new Date() } : e
           );
           return {
             ...l,
@@ -582,6 +502,7 @@ export function KanbanBoard({
             priority: updated.priority,
             phone: updated.phone,
             email: updated.email,
+            originId:updated.originId,
             origin: origins.find(o => o.id === updated.originId) ? { name: origins.find(o => o.id === updated.originId)!.name } : null,
             pipelineEntries: updatedEntries
           };
@@ -597,10 +518,10 @@ export function KanbanBoard({
   };
 
   const handleDeleteLead = async () => {
-    if (!confirm('Deseja excluir permanentemente este lead?') || !selectedLeadId) return;
+    if (!confirm('Arquivar este lead em todos os funis do projeto? O histórico será mantido em Leads → Arquivado.') || !selectedLeadId) return;
     try {
       await deleteLead(projectId, selectedLeadId);
-      setLeads(leads.filter(l => l.id !== selectedLeadId));
+      setLeads(current=>current.filter(l => l.id !== selectedLeadId));
       setSelectedLeadId(null);
     } catch (err) {
       console.error(err);
@@ -608,186 +529,26 @@ export function KanbanBoard({
   };
 
   return (
-    <div className="flex-1 flex flex-col h-[calc(100vh-50px)] md:h-screen overflow-hidden">
-      
-      {/* Top bar do Kanban */}
-      <div className="flex justify-between items-center px-6 py-4 border-b border-border-subtle bg-dark-glass-2 backdrop-blur-md">
-        <div>
-          <h1 className="text-xl font-bold font-display text-white tracking-tight flex items-center gap-2">
-            <TrendingDown className="h-5 w-5 text-accent rotate-180" />
-            Funil Comercial
-          </h1>
-          <p className="text-xs text-text-secondary mt-0.5">
-            Arraste os cartões entre as etapas. Vendas e perdas saem do quadro e ficam em Leads.
-          </p>
-        </div>
-        
-        <div className="flex items-center gap-3">
-          {/* Seletor de Pipeline (Funil) */}
-          {pipelines.length > 1 ? (
-            <select
-              value={activePipeline?.id || ''}
-              onChange={(e) => {
-                const found = pipelines.find(p => p.id === e.target.value);
-                if (found) setActivePipeline(found);
-              }}
-              className="text-xs text-white bg-glass-2 border border-border-subtle rounded-lg px-3 py-1.5 font-bold outline-none cursor-pointer focus:border-accent"
-            >
-              {pipelines.map(p => (
-                <option key={p.id} value={p.id} className="bg-bg-elevated text-white">
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <div className="text-xs text-white bg-glass-2 border border-border-subtle rounded-lg px-3 py-1.5 font-bold">
-              {activePipeline?.name}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Board Kanban */}
-      <div className="flex-1 overflow-x-auto overflow-y-hidden p-6 bg-[linear-gradient(to_bottom,transparent,var(--accent-glow))]">
-        <div className="flex gap-4 items-start h-full pb-4">
-          
-          {activeStages.map((stage) => {
-            const outcome = stageOutcome(stage.name);
-            const stageLeads = boardItems.filter(l => l.stageId === stage.id);
-            const totalValue = stageLeads.reduce((sum, l) => sum + l.value, 0);
-            const isOver = dragOverStageId === stage.id;
-
-            return (
-              <div
-                key={stage.id}
-                onDragOver={(e) => handleDragOver(e, stage.id)}
-                onDragLeave={handleDragLeave}
-                onDrop={(e) => handleDrop(e, stage.id)}
-                className={`w-72 max-h-full flex flex-col bg-dark-glass-2 backdrop-blur-sm border rounded-xl transition-all duration-150 flex-shrink-0 ${
-                  isOver 
-                    ? 'border-accent bg-accent-glow' 
-                    : 'border-border-subtle'
-                }`}
-              >
-                {/* Cabeçalho da coluna */}
-                <div className="p-3.5 border-b border-border-subtle flex items-center justify-between">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="h-2 w-2 rounded-full flex-shrink-0" style={{ backgroundColor: stage.color }} />
-                    <h3 className="text-xs font-bold text-white truncate">{stage.name}</h3>
-                    <span className="text-[10px] text-text-secondary bg-glass-4 px-2 py-0.5 rounded-full font-bold">
-                      {stageLeads.length}
-                    </span>
-                  </div>
-                  <span className="text-[10px] font-bold text-accent-light">
-                    {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 }).format(totalValue)}
-                  </span>
-                </div>
-
-                {/* Lista de Cards da coluna */}
-                <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 custom-scrollbar min-h-[150px]">
-                  {stageLeads.map((lead) => (
-                    <div
-                      key={lead.id}
-                      draggable
-                      onDragStart={(e) => handleDragStart(e, lead.id)}
-                      onClick={() => setSelectedLeadId(lead.id)}
-                      className="bg-glass-2 hover:bg-glass-4 border border-border-subtle hover:border-border-glass rounded-lg p-3 cursor-grab active:cursor-grabbing transition-all duration-150 relative"
-                    >
-                      {/* Priority strip */}
-                      <span className={`absolute top-0 left-0 bottom-0 w-1 rounded-l-lg ${
-                        lead.priority === 'ALTA' 
-                          ? 'bg-danger' 
-                          : lead.priority === 'MEDIA' 
-                            ? 'bg-amber-500' 
-                            : 'bg-text-tertiary'
-                      }`} />
-
-                      <div className="pl-1.5 space-y-2">
-                        {/* Tags */}
-                        {lead.tags.length > 0 && (
-                          <div className="flex flex-wrap gap-1">
-                            {lead.tags.map((t: any) => (
-                              <span 
-                                key={t.id}
-                                className="text-[9px] font-semibold px-2 py-0.5 rounded-full text-white/90"
-                                style={{ backgroundColor: `${t.color}aa` }}
-                              >
-                                {t.name}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-
-                        {/* Name and company */}
-                        <div>
-                          <h4 className="text-xs font-bold text-white line-clamp-1">{lead.name}</h4>
-                          {lead.company && (
-                            <p className="text-[10px] text-text-secondary line-clamp-1 mt-0.5">{lead.company}</p>
-                          )}
-                        </div>
-
-                        {/* Value and stats */}
-                        <div className="flex items-center justify-between pt-1 border-t border-border-subtle">
-                          <span className="text-xs font-black text-accent-light">
-                            {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 }).format(lead.value)}
-                          </span>
-
-                          <div className="flex items-center gap-2 text-[10px] text-text-secondary">
-                            {lead.origin && (
-                              <span className="bg-glass-3 px-1.5 py-0.5 rounded text-[9px] border border-border-subtle" title="Origem">
-                                {lead.origin.name}
-                              </span>
-                            )}
-                            {lead.tasks.length > 0 && (
-                              <span className="text-orange-400 font-bold" title="Tarefas pendentes">
-                                ✓ {lead.tasks.length}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {outcome === 'OPEN' ? (
-                  <button
-                    onClick={() => handleOpenAddModal(stage.id)}
-                    className="mx-3.5 my-3 py-1.5 border border-dashed border-border-subtle hover:border-accent hover:bg-accent-glow text-[11px] font-bold text-text-secondary hover:text-accent rounded-lg flex items-center justify-center gap-1 cursor-pointer transition-all duration-150"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Adicionar Lead
-                  </button>
-                ) : (
-                  <Link
-                    href={`/project/${projectId}/leads?status=${outcome}`}
-                    className="mx-3.5 my-3 py-2 text-xs font-semibold text-accent-light hover:underline flex items-center justify-center gap-1"
-                  >
-                    {outcome === 'WON' ? 'Ver vendas do projeto' : 'Ver perdas do projeto'}
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Link>
-                )}
-              </div>
-            );
-          })}
-
-        </div>
-      </div>
-
+    <>
+      <BoardView items={boardItems} pipelines={pipelines} current={activePipeline} change={setActivePipeline}
+        move={move} open={setSelectedLeadId} add={handleOpenAddModal} now={clock} initialFilters={initialFilters}
+        projectId={projectId} busy={busy}/>
+      {message&&<div role="status" className="nf-toast">{message}</div>}
       {/* ==========================================
       MODAL DE ADICIONAR LEAD
       ========================================== */}
       {showAddModal && (
-        <div className="fixed inset-0 bg-black/85 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-bg-elevated border border-border-strong w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl p-6">
+        <dialog className="nf-modal" aria-label="Nova oportunidade" ref={showDialog}
+          onCancel={e=>{e.preventDefault();if(!saving)setShowAddModal(false)}}>
+          <div className="bg-bg-elevated border border-border-strong w-full max-w-lg rounded-2xl max-h-[92dvh] overflow-y-auto shadow-2xl p-6">
             <div className="flex justify-between items-center border-b border-border-subtle pb-3 mb-4">
               <h2 className="text-lg font-bold font-display text-white">Criar Nova Oportunidade</h2>
-              <button onClick={() => setShowAddModal(false)} className="text-text-secondary hover:text-white cursor-pointer">
+              <button disabled={saving} onClick={() => setShowAddModal(false)} className="text-text-secondary hover:text-white cursor-pointer">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateLead} className="grid grid-cols-2 gap-4">
+            <form onSubmit={handleCreateLead} className="grid grid-cols-2 gap-4 nf-create">
               <div className="flex flex-col gap-1.5 col-span-2">
                 <label className="text-xs font-semibold text-text-secondary uppercase">Nome do Lead</label>
                 <input
@@ -837,7 +598,7 @@ export function KanbanBoard({
                 <label className="text-xs font-semibold text-text-secondary uppercase">Valor do Contrato (R$)</label>
                 <input
                   type="number"
-                  placeholder="Valor estimado"
+                  step="0.01" placeholder="Valor estimado"
                   value={newValue}
                   onChange={(e) => setNewValue(e.target.value)}
                   className="bg-bg-base border border-border-subtle rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-accent"
@@ -871,6 +632,11 @@ export function KanbanBoard({
                 </select>
               </div>
 
+              <label className="flex flex-col gap-1.5 text-xs font-semibold text-text-secondary">Etapa
+                <select className="bg-bg-base border border-border-subtle rounded-lg px-3 py-2 text-sm text-white" value={newStageId} onChange={e=>setNewStageId(e.target.value)}>
+                  {activeStages.filter(s=>stageOutcome(s.name)==='OPEN').map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+              </label>
               {/* Tags */}
               <div className="flex flex-col gap-1.5 col-span-2">
                 <label className="text-xs font-semibold text-text-secondary uppercase">Tags Relacionadas</label>
@@ -899,28 +665,29 @@ export function KanbanBoard({
               <div className="flex items-center justify-end gap-3 col-span-2 pt-4 border-t border-border-subtle">
                 <button
                   type="button"
-                  onClick={() => setShowAddModal(false)}
+                  disabled={saving} onClick={() => setShowAddModal(false)}
                   className="px-4 py-2 text-xs font-bold text-text-secondary hover:text-white cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-accent hover:bg-accent-light text-black font-bold text-xs rounded-lg transition-all cursor-pointer"
+                  className="nf-primary" disabled={saving}
                 >
-                  Salvar Oportunidade
+                  {saving ? "Salvando…" : "Salvar oportunidade"}
                 </button>
               </div>
             </form>
           </div>
-        </div>
+        </dialog>
       )}
 
       {/* ==========================================
       MODAL REGISTRAR PERDA (LOST STATUS)
       ========================================== */}
       {lossConfirm && (
-        <div className="fixed inset-0 bg-black/85 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <dialog className="nf-modal" aria-label="Registrar perda" ref={showDialog}
+          onCancel={e=>{e.preventDefault();if(!busy.has(lossConfirm.leadId))setLossConfirm(null)}}>
           <div className="bg-bg-elevated border border-border-strong w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl p-6">
             <div className="flex items-center gap-2 text-danger mb-4">
               <AlertCircle className="h-5 w-5" />
@@ -928,36 +695,36 @@ export function KanbanBoard({
             </div>
             
             <p className="text-xs text-text-secondary mb-4 leading-relaxed">
-              Para arquivar esta oportunidade comercial, por favor registre o principal motivo da perda.
+              O cartão sairá do quadro e ficará disponível em Leads, no filtro Perdido.
             </p>
 
             <div className="flex flex-col gap-4">
               <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-semibold text-text-secondary uppercase">Motivo de Perda</label>
+                <label htmlFor="loss-reason" className="text-xs font-semibold text-text-secondary uppercase">Motivo de Perda</label>
                 <select
-                  value={selectedLossReasonId}
+                  id="loss-reason" value={selectedLossReasonId}
                   onChange={(e) => setSelectedLossReasonId(e.target.value)}
                   className="bg-bg-base border border-border-subtle rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-accent"
                 >
+                  <option value="">Sem motivo informado</option>
                   {lostStatuses.map(reason => (
                     <option key={reason.id} value={reason.id}>{reason.reason}</option>
                   ))}
-                  {lostStatuses.length === 0 && (
-                    <option value="">Nenhum motivo cadastrado</option>
-                  )}
+
                 </select>
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setLossConfirm(null)}
+                  disabled={busy.has(lossConfirm.leadId)} onClick={() => setLossConfirm(null)}
                   className="px-4 py-2 text-xs font-bold text-text-secondary hover:text-white cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
-                  onClick={handleSaveLoss}
+                  disabled={busy.has(lossConfirm.leadId)}
+                  onClick={()=>move(lossConfirm.leadId,lossConfirm.targetStageId,true)}
                   className="px-4 py-2 bg-danger hover:bg-red-600 text-white font-bold text-xs rounded-lg transition-all cursor-pointer"
                 >
                   Registrar Perda
@@ -965,18 +732,19 @@ export function KanbanBoard({
               </div>
             </div>
           </div>
-        </div>
+        </dialog>
       )}
 
       {/* ==========================================
       MODAL DE DETALHES DO LEAD (LINHA DO TEMPO, TAREFAS, CUSTOM FIELDS)
       ========================================== */}
-      {selectedLeadId && leadDetail && (
-        <div className="fixed inset-0 bg-black/85 backdrop-blur-sm z-40 flex items-center justify-center p-4">
+      {selectedLeadId && leadDetail?.id===selectedLeadId && (
+        <dialog className="nf-modal" aria-label="Ficha do lead" ref={showDialog}
+          onCancel={e=>{e.preventDefault();setSelectedLeadId(null)}}>
           <div className="bg-bg-elevated border border-border-strong w-full max-w-6xl h-[85vh] rounded-2xl overflow-hidden shadow-2xl flex flex-col">
             
             {/* Header do Modal */}
-            <div className="px-6 py-4 border-b border-border-subtle bg-glass-1 flex justify-between items-center flex-shrink-0">
+            <div className="sm:px-6 py-4 border-b border-border-subtle bg-glass-1 flex justify-between items-center flex-shrink-0">
               <div className="flex items-center gap-3">
                 <div className="h-9 w-9 rounded-lg bg-accent/15 border border-border-glass flex items-center justify-center text-accent">
                   <User className="h-4 w-4" />
@@ -992,18 +760,18 @@ export function KanbanBoard({
                 <button 
                   onClick={handleDeleteLead}
                   className="p-2 text-danger/80 hover:text-danger hover:bg-danger/10 border border-transparent hover:border-danger/20 rounded-lg cursor-pointer transition-all"
-                  title="Excluir Lead"
+                  title="Arquivar em todos os funis"
                 >
-                  <Trash2 className="h-4 w-4" />
+                  <Archive className="h-4 w-4" />
                 </button>
-                <button onClick={() => setSelectedLeadId(null)} className="text-text-secondary hover:text-white cursor-pointer p-1">
+                <button aria-label="Fechar ficha" onClick={() => setSelectedLeadId(null)} className="text-text-secondary hover:text-white cursor-pointer p-1">
                   <X className="h-6 w-6" />
                 </button>
               </div>
             </div>
 
             {/* Corpo do Modal */}
-            <div className="flex-1 overflow-hidden flex flex-col md:flex-row min-h-0">
+            <div className="nf-detail flex-1 overflow-hidden flex flex-col md:flex-row min-h-0">
               
               {/* Coluna Lateral: Informações do Lead */}
               <div className="w-full md:w-[350px] border-b md:border-b-0 md:border-r border-border-subtle p-6 overflow-y-auto space-y-6 flex-shrink-0 bg-dark-glass-1 custom-scrollbar">
@@ -1317,7 +1085,7 @@ export function KanbanBoard({
                     />
                     <button
                       type="submit"
-                      className="px-4 py-2 bg-accent hover:bg-accent-light text-black font-bold text-xs rounded-lg transition-all cursor-pointer"
+                      className="nf-primary"
                     >
                       Enviar
                     </button>
@@ -1419,9 +1187,9 @@ export function KanbanBoard({
             </div>
 
           </div>
-        </div>
+        </dialog>
       )}
 
-    </div>
+    </>
   );
 }
