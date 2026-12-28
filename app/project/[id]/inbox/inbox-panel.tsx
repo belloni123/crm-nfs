@@ -27,7 +27,8 @@ import {
 } from '@/app/actions/whatsapp';
 import { createLead } from '@/app/actions/crm';
 import { suggest, confirmAction } from '@/app/actions/wolf';
-import { type Intent } from '@/lib/wolf';
+import { pauseSeller } from '@/app/actions/seller';
+import { PersonalAI } from './personal-ai';
 import { opportunityStatus, stageOutcome } from '@/lib/opportunity';
 type Chat = Awaited<ReturnType<typeof getWhatsAppConversations>>[number];
 type Msg = Awaited<ReturnType<typeof getWhatsAppMessages>>[number];
@@ -39,7 +40,8 @@ type Props = {
   stages: { name: string; id: string; pipeline: { name: string } }[];
   ready: boolean;
   admin: boolean;
-  model?: string;
+  apiReady: boolean;
+  autoChannel: string | null;
 };
 const display = (c: Chat) =>
   c.lead?.name ||
@@ -113,13 +115,19 @@ export function InboxPanel(props: Props) {
             <h1>WhatsApp</h1>
             {admin && (
               <Link
-                aria-label="Configurar WhatsApp e WOLF"
+                aria-label="Configurar WhatsApp e Meu Vendedor"
                 href={'/project/' + projectId + '/settings?tab=whatsapp'}
               >
                 <Settings size={18} />
               </Link>
             )}
           </div>
+          {admin && (
+            <Link className="lime" href={'/project/' + projectId + '/settings?tab=whatsapp&section=seller'}>
+              <Sparkles size={16} />
+              Meu Vendedor
+            </Link>
+          )}
           <label className="search">
             <Search size={17} />
             <input
@@ -160,6 +168,11 @@ export function InboxPanel(props: Props) {
                     : c.messages[0]?.content || 'Sem mensagens'}
                 </span>
                 <small>
+                  {c.sellerOptOut
+                    ? 'Descadastro · '
+                    : props.autoChannel === c.instanceId && c.sellerPaused
+                      ? 'Atendimento humano · '
+                      : ''}
                   {c.instance.name}
                   {c.instance.status === 'ARCHIVED' ? ' · Arquivado' : ''}
                 </small>
@@ -182,7 +195,7 @@ export function InboxPanel(props: Props) {
         <div className="empty">
           <MessageSquare size={32} />
           <h2>{rows.length ? 'Selecione uma conversa' : 'Conecte seu primeiro número'}</h2>
-          <p>Abra o atendimento para consultar o lead e pedir uma sugestão ao WOLF.</p>
+          <p>Abra o atendimento para consultar o lead e pedir uma sugestão ao Meu Vendedor.</p>
           {admin && <Link href={'/project/' + projectId + '/settings?tab=whatsapp'}>Gerenciar conexões</Link>}
         </div>
       )}
@@ -197,7 +210,8 @@ function Thread({
   draft,
   save,
   ready,
-  model,
+  apiReady,
+  autoChannel,
   stages,
   leads,
 }: Props & {
@@ -213,7 +227,6 @@ function Thread({
     [error, setError] = useState('');
   const [panel, setPanel] = useState(false),
     [action, setAction] = useState<'task' | 'note' | null>(null);
-  const [instruction, setInstruction] = useState('');
   const [proposal, setProposal] = useState<{
     advice: { message: string; privateTip: string; task: string };
     source: string;
@@ -266,9 +279,9 @@ function Thread({
       setBusy(false);
     }
   }
-  function ask(mode: Intent, local = false) {
+  function ask(alternate = false, useApi = false) {
     run(async () => {
-      const r = await suggest(projectId, id, mode, draft.text, last, local, instruction);
+      const r = await suggest(projectId, id, alternate, last, useApi);
       if (!r.advice) {
         setError(r.error || 'Sugestão indisponível.');
         return;
@@ -347,6 +360,29 @@ function Thread({
               </small>
             </div>
           </div>
+          {chat.sellerOptOut ? (
+            <span className="warn">Automação bloqueada · descadastro</span>
+          ) : (
+            autoChannel === chat.instanceId && (
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    if (
+                      chat.sellerPaused &&
+                      !confirm('Retomar respostas automáticas para as próximas mensagens?')
+                    )
+                      return;
+                    if (!(await pauseSeller(projectId, id, !chat.sellerPaused)))
+                      setError('Não foi possível mudar o atendimento.');
+                    await load();
+                  })
+                }
+              >
+                {chat.sellerPaused ? 'Retomar automação' : 'Assumir conversa'}
+              </button>
+            )
+          )}
           <button className="showlead" onClick={() => setPanel(true)} aria-label="Abrir ficha">
             <PanelRight size={17} />
             Ficha
@@ -389,6 +425,7 @@ function Thread({
                       Ver anexo
                     </a>
                   )}
+                  {mine && m.id.startsWith('seller-') && <small>Meu Vendedor · Automático</small>}
                   <p>{m.content}</p>
                   <small>
                     {mine
@@ -409,7 +446,7 @@ function Thread({
             <div className="wolf">
               <div className="bar spread">
                 <strong className="bar lime">
-                  <Sparkles size={17} /> WOLF <small>{current.source}</small>
+                  <Sparkles size={17} /> Meu Vendedor <small>{current.source}</small>
                 </strong>
                 <button onClick={() => setProposal(null)} aria-label="Fechar sugestão">
                   <X size={15} />
@@ -426,24 +463,10 @@ function Thread({
                       <CornerDownLeft size={15} />
                       Inserir no rascunho
                     </button>
-                    <button disabled={busy} onClick={() => ask('Outra opção')}>
+                    <button disabled={busy} onClick={() => ask(true)}>
                       <RefreshCw size={14} />
                       Outra opção
                     </button>
-                    {model && (
-                      <button
-                        disabled={busy}
-                        onClick={() => {
-                          run(async () => {
-                            const r = await suggest(projectId, id, 'Encurtar', current.advice.message, last);
-                            if (r.advice) setProposal({ ...current, advice: r.advice, source: r.source });
-                            else setError(r.error || 'Tente novamente.');
-                          });
-                        }}
-                      >
-                        Encurtar
-                      </button>
-                    )}
                   </div>
                 </>
               )}
@@ -454,21 +477,6 @@ function Thread({
             <p className="warn" role="alert">
               {error}
             </p>
-          )}
-          {model && (
-            <details>
-              <summary>Orientar o WOLF</summary>
-              <input
-                aria-label="Orientação para o WOLF"
-                placeholder="Ex. Seja mais direto e termine com uma pergunta"
-                maxLength={400}
-                value={instruction}
-                onChange={(e) => setInstruction(e.target.value)}
-              />
-              <button disabled={busy} onClick={() => ask('Retomar contato')}>
-                Preparar retorno
-              </button>
-            </details>
           )}
           <div className="compose">
             {draft.file && (
@@ -512,25 +520,34 @@ function Thread({
                     }}
                   />
                 </label>
-                <button
-                  className="lime"
-                  disabled={busy}
-                  onClick={() => ask(draft.text && model ? 'Melhorar texto' : 'Responder')}
-                >
+                <button className="lime" disabled={busy} onClick={() => ask()}>
                   <Sparkles size={16} />
-                  {busy
-                    ? 'Aguarde…'
-                    : model
-                      ? draft.text
-                        ? 'Melhorar texto'
-                        : 'Pedir ao WOLF'
-                      : 'WOLF · Guia local'}
+                  {busy ? 'Aguarde…' : 'Meu Vendedor'}
                 </button>
-                {model && (
-                  <button disabled={busy} onClick={() => ask('Responder', true)}>
-                    Guia local
+                {apiReady && (
+                  <button
+                    disabled={busy || chat.sellerOptOut}
+                    title="Usa uma chamada da API do projeto"
+                    onClick={() => ask(false, true)}
+                  >
+                    Gerar com OpenAI
                   </button>
                 )}
+                <PersonalAI
+                  disabled={busy || !!draft.file}
+                  draft={draft.text}
+                  incoming={
+                    messages
+                      .slice(-10)
+                      .reverse()
+                      .find((m) => m.direction === 'INBOUND' && m.messageType === 'TEXT')?.content
+                  }
+                  revision={last}
+                  insert={(text) => {
+                    save({ ...draft, text, nonce: undefined });
+                    input.current?.focus();
+                  }}
+                />
               </div>
               <button
                 className="primary"
@@ -596,7 +613,7 @@ function Thread({
                   </button>
                 </>
               ) : (
-                <p>Peça uma sugestão ao WOLF para preparar o próximo passo.</p>
+                <p>Peça uma sugestão ao Meu Vendedor para preparar o próximo passo.</p>
               )}
               {result && (
                 <p role="status" className="lime">
@@ -683,11 +700,11 @@ function Thread({
           </>
         )}
         <details>
-          <summary>Contexto do WOLF</summary>
+          <summary>Contexto do Meu Vendedor</summary>
           <p>
-            {model
-              ? 'Ao pedir, enviamos até dez mensagens de texto, o rascunho e as etapas à OpenAI. Sem anexos.'
-              : 'Sugestões predefinidas por tema da última mensagem. Sem envio para IA.'}
+            O guia local orienta por tema e mostra trechos das fontes ativas. Gerar com OpenAI usa a API do
+            projeto quando configurada. A opção Minha IA abre o serviço em outra aba. Só compartilhe o que
+            puder colar na sua conta pessoal.
           </p>
         </details>
       </aside>

@@ -1,7 +1,8 @@
 'use server';
 import { prisma } from '@/lib/prisma';
 import { requireProjectAccess } from '@/lib/security';
-import { connectionReady, evolution, lockEvent, reconcile } from '@/lib/channel';
+import { deliverStored } from '@/lib/deliver-whatsapp';
+import { connectionReady, evolution } from '@/lib/channel';
 import { randomUUID, createHash } from 'node:crypto';
 
 const fields = { id: true, name: true, instanceName: true, status: true, type: true };
@@ -43,6 +44,10 @@ export async function manageChannel(
     await prisma.whatsAppInstance.update({
       where: { id },
       data: { status: action === 'archive' ? 'ARCHIVED' : 'DISCONNECTED' },
+    });
+    await prisma.sellerPolicy.updateMany({
+      where: { projectId, channelId: id },
+      data: { enabled: false, version: { increment: 1 } },
     });
     return {
       info:
@@ -177,51 +182,29 @@ export async function sendWhatsAppMessage(
   const id = createHash('sha256')
     .update(JSON.stringify([projectId, user.id, conversationId, nonce]))
     .digest('hex');
-  const stored = await prisma.message.createMany({
-    data: [
-      {
-        id,
-        conversationId,
-        content,
-        status: 'SENDING',
-        messageType: media ? kind.toUpperCase() : 'TEXT',
-        direction: 'OUTBOUND',
-        mediaUrl: media,
-      },
-    ],
-    skipDuplicates: true,
+  const stored = await prisma.$transaction(async (tx) => {
+    await tx.conversation.update({ where: { id: conversationId }, data: { sellerPaused: true } });
+    return tx.message.createMany({
+      data: [
+        {
+          id,
+          conversationId,
+          content,
+          status: 'SENDING',
+          messageType: media ? kind.toUpperCase() : 'TEXT',
+          direction: 'OUTBOUND',
+          mediaUrl: media,
+        },
+      ],
+      skipDuplicates: true,
+    });
   });
   if (!stored.count) return (await prisma.message.findUnique({ where: { id } }))?.status || 'UNKNOWN';
   const number = chat.remoteJid.split('@')[0];
   const payload = match
     ? { number, mediatype: kind, mimetype: mime, media: match[2], fileName: content }
     : { number, text: content };
-  let status = 'UNKNOWN';
-  try {
-    const res = await evolution(
-      '/message/' + (media ? 'sendMedia' : 'sendText') + '/' + encodeURIComponent(chat.instance.instanceName),
-      payload,
-    );
-    const remoteId = res.data?.key?.id;
-    if (res.ok && typeof remoteId === 'string' && remoteId) {
-      return await prisma.$transaction(async (tx) => {
-        await lockEvent(tx, chat.instanceId, remoteId);
-        const result = await reconcile(tx, chat.instanceId, remoteId, 'ACCEPTED');
-        // A mensagem do aparelho pode chegar antes da confirmação REST.
-        await tx.message.update({
-          where: { id },
-          data: result.message ? { status: 'ECHO_LINKED', remoteId } : { status: result.status, remoteId },
-        });
-        await tx.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: new Date() } });
-        return result.status;
-      });
-    }
-    if ([400, 401, 403, 404, 413, 422, 429].includes(res.status)) status = 'FAILED';
-  } catch {
-    status = 'UNKNOWN';
-  }
-  await prisma.message.updateMany({ where: { id, status: 'SENDING' }, data: { status } });
-  return status;
+  return deliverStored(id, conversationId, chat, payload, !!media);
 }
 export async function associateLeadToConversation(
   projectId: string,

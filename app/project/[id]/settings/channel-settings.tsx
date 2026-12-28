@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { getWhatsAppInstances, manageChannel } from '@/app/actions/whatsapp';
-import { configureWolf, wolfState } from '@/app/actions/wolf';
+import { SellerPanel } from './seller-panel';
 import { MessageSquare, Sparkles } from 'lucide-react';
 type Channels = Awaited<ReturnType<typeof getWhatsAppInstances>>;
 export function ChannelSettings({
@@ -17,20 +17,11 @@ export function ChannelSettings({
     [qr, setQr] = useState<{ code: string; id: string } | null>(null),
     [info, setInfo] = useState(''),
     [busy, setBusy] = useState(false);
-  const [name, setName] = useState('');
-  const [model, setModel] = useState('gpt-4.1-mini'),
-    [active, setActive] = useState(''),
-    [feedback, setFeedback] = useState('');
+  const [seller, setSeller] = useState(false);
   useEffect(() => {
-    wolfState(projectId)
-      .then((v) => {
-        if (v) {
-          setActive(v.model);
-          setModel(v.model);
-        }
-      })
-      .catch(() => setFeedback('Não foi possível consultar a conexão.'));
+    setSeller(new URLSearchParams(location.search).get('section') === 'seller');
   }, [projectId]);
+  const [name, setName] = useState('');
   useEffect(() => {
     if (!qr) return;
     let running = false,
@@ -86,139 +77,105 @@ export function ChannelSettings({
       setBusy(false);
     }
   }
-  async function connect(key: string, disable = false) {
-    if (disable && !confirm('Desativar o WOLF com OpenAI para este projeto e remover a credencial?')) return;
-    setBusy(true);
-    setFeedback('Verificando…');
-    try {
-      setFeedback(await configureWolf(projectId, key.trim(), model.trim(), disable));
-      setActive((await wolfState(projectId))?.model || '');
-    } catch {
-      setFeedback('Não foi possível configurar o WOLF.');
-    } finally {
-      setBusy(false);
-    }
-  }
   return (
     <div className="wa settings-wa">
-      <h2>
-        <MessageSquare /> WhatsApp
-      </h2>
-      <p>Conecte cada número à Evolution API. O histórico permanece no CRM ao arquivar.</p>
-      {!ready ? (
-        <p className="warn">
-          Configuração pendente. Confira a URL da Evolution, a chave, o segredo do webhook e a URL do CRM no
-          servidor.
-        </p>
+      <div className="bar seller-tabs">
+        <button aria-pressed={!seller} onClick={() => setSeller(false)}>
+          <MessageSquare size={16} />
+          Números
+        </button>
+        <button aria-pressed={seller} onClick={() => setSeller(true)}>
+          <Sparkles size={16} />
+          Meu Vendedor
+        </button>
+      </div>
+      {seller ? (
+        <SellerPanel key={projectId} projectId={projectId} channels={channels} ready={ready} />
       ) : (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            run('create');
-          }}
-          className="bar"
-        >
-          <input
-            required
-            maxLength={80}
-            aria-label="Nome do canal"
-            placeholder="Nome do canal"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-          <button className="primary" disabled={busy}>
-            Conectar número
-          </button>
-        </form>
-      )}
-      {channels.map((c) => (
-        <section key={c.id}>
-          <div className="bar spread">
-            <strong>{c.name}</strong>
-            <span className={ready && c.status === 'CONNECTED' ? 'lime' : 'sub'}>
-              {c.status === 'ARCHIVED'
-                ? 'Arquivado'
-                : !ready
-                  ? 'Indisponível'
-                  : c.status === 'CONNECTED'
-                    ? 'Conectado'
-                    : c.status === 'PROVISIONING'
-                      ? 'Cadastro pendente'
-                      : 'Desconectado'}
-            </span>
-          </div>
-          <div className="bar">
-            {c.status === 'ARCHIVED' ? (
-              <button disabled={busy} onClick={() => run('restore', c.id)}>
-                Restaurar canal
+        <>
+          <h2>
+            <MessageSquare /> WhatsApp
+          </h2>
+          <p>Conecte cada número à Evolution API. O histórico permanece no CRM ao arquivar.</p>
+          {!ready ? (
+            <p className="warn">
+              Configuração pendente. Confira a URL da Evolution, a chave, o segredo do webhook e a URL do CRM
+              no servidor.
+            </p>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                run('create');
+              }}
+              className="bar"
+            >
+              <input
+                required
+                maxLength={80}
+                aria-label="Nome do canal"
+                placeholder="Nome do canal"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+              <button className="primary" disabled={busy}>
+                Conectar número
               </button>
-            ) : (
-              <>
-                <button disabled={busy || !ready} onClick={() => run('verify', c.id)}>
-                  Verificar conexão
-                </button>
-                <button disabled={busy || !ready} onClick={() => run('pair', c.id)}>
-                  {c.status === 'CONNECTED' ? 'Atualizar webhook' : 'Parear com QR'}
-                </button>
-                <button disabled={busy} onClick={() => run('archive', c.id)}>
-                  Arquivar
-                </button>
-              </>
-            )}
-          </div>
-          {qr?.id === c.id && (
-            <>
-              <img alt="QR temporário da Evolution" width="212" height="212" src={qr.code} />
-              <p>Abra o WhatsApp → Aparelhos conectados → Conectar aparelho. Verificando automaticamente…</p>
-              <button onClick={() => setQr(null)}>Ocultar código</button>
-            </>
+            </form>
           )}
-        </section>
-      ))}
-      <div role="status">{info}</div>
-      <h2>
-        <Sparkles /> WOLF · Vendas
-      </h2>
-      <p>
-        {active
-          ? 'OpenAI conectada · ' + active
-          : 'Guias locais disponíveis. Conecte a OpenAI para gerar respostas personalizadas.'}
-      </p>
-      <details>
-        <summary>{active ? 'Gerenciar integração' : 'Integrar OpenAI'}</summary>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const input = e.currentTarget.elements.namedItem('credential') as HTMLInputElement;
-            connect(input.value);
-            input.value = '';
-          }}
-        >
-          <p>
-            O teste envia apenas um exemplo fictício e pode consumir créditos. Ao ativar, pedidos da equipe
-            usam até 10 mensagens, etapas e o rascunho no provedor. A chave fica cifrada no servidor.
-          </p>
-          <label>
-            Modelo
-            <input required value={model} onChange={(e) => setModel(e.target.value)} />
-          </label>
-          <label>
-            Chave de API
-            <input type="password" required name="credential" autoComplete="off" placeholder="sk-…" />
-          </label>
-          <div className="bar">
-            <button className="primary" disabled={busy}>
-              Testar e ativar
-            </button>
-            {active && (
-              <button type="button" disabled={busy} onClick={() => connect('', true)}>
-                Remover conexão
-              </button>
-            )}
-          </div>
-        </form>
-      </details>
-      <p role="status">{feedback}</p>
+          {channels.map((c) => (
+            <section key={c.id}>
+              <div className="bar spread">
+                <strong>{c.name}</strong>
+                <span className={ready && c.status === 'CONNECTED' ? 'lime' : 'sub'}>
+                  {c.status === 'ARCHIVED'
+                    ? 'Arquivado'
+                    : !ready
+                      ? 'Indisponível'
+                      : c.status === 'CONNECTED'
+                        ? 'Conectado'
+                        : c.status === 'PROVISIONING'
+                          ? 'Cadastro pendente'
+                          : 'Desconectado'}
+                </span>
+              </div>
+              <div className="bar">
+                {c.status === 'ARCHIVED' ? (
+                  <button disabled={busy} onClick={() => run('restore', c.id)}>
+                    Restaurar canal
+                  </button>
+                ) : (
+                  <>
+                    <button disabled={busy || !ready} onClick={() => run('verify', c.id)}>
+                      Verificar conexão
+                    </button>
+                    <button disabled={busy || !ready} onClick={() => run('pair', c.id)}>
+                      {c.status === 'CONNECTED' ? 'Atualizar webhook' : 'Parear com QR'}
+                    </button>
+                    <button disabled={busy} onClick={() => run('archive', c.id)}>
+                      Arquivar
+                    </button>
+                  </>
+                )}
+              </div>
+              {qr?.id === c.id && (
+                <>
+                  <img alt="QR temporário da Evolution" width="212" height="212" src={qr.code} />
+                  <p>
+                    Abra o WhatsApp → Aparelhos conectados → Conectar aparelho. Verificando automaticamente…
+                  </p>
+                  <button onClick={() => setQr(null)}>Ocultar código</button>
+                </>
+              )}
+            </section>
+          ))}
+          <div role="status">{info}</div>
+          <button className="bar spread" onClick={() => setSeller(true)}>
+            <Sparkles size={16} />
+            Meu Vendedor · Base de conhecimento e automação
+          </button>
+        </>
+      )}
     </div>
   );
 }

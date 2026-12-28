@@ -1,7 +1,9 @@
 import { prisma } from '@/lib/prisma';
 import { lockEvent, reconcile, statusFor } from '@/lib/channel';
 import { timingSafeEqual } from 'node:crypto';
-import { NextResponse } from 'next/server';
+import { escalation } from '@/lib/seller';
+import { autoReply } from '@/lib/auto-reply';
+import { after, NextResponse } from 'next/server';
 
 const reply = (status = 200) => NextResponse.json({ success: status === 200 }, { status });
 export async function POST(request: Request) {
@@ -72,7 +74,7 @@ export async function POST(request: Request) {
             (media ? '[' + media.toUpperCase() + ']' : null));
       if (typeof content !== 'string' && !m) continue;
       const name = !key.fromMe && typeof item.pushName === 'string' ? item.pushName.trim().slice(0, 100) : '';
-      await prisma.$transaction(async (tx) => {
+      const received = await prisma.$transaction(async (tx) => {
         await lockEvent(tx, instanceId, remoteId);
         if (await tx.message.findFirst({ where: { remoteId, conversation: { instanceId } } })) return;
         const match = phone
@@ -96,7 +98,7 @@ export async function POST(request: Request) {
         const status = key.fromMe
           ? (await reconcile(tx, instanceId, remoteId, 'ACCEPTED')).status
           : 'DELIVERED';
-        await tx.message.create({
+        const message = await tx.message.create({
           data: {
             remoteId,
             conversationId: chat.id,
@@ -108,7 +110,50 @@ export async function POST(request: Request) {
             status,
           },
         });
+        if (key.fromMe || event !== 'messages.upsert' || typeof content !== 'string') return;
+        const reason = escalation(content);
+        if (reason) {
+          await tx.conversation.update({
+            where: { id: chat.id },
+            data: { sellerPaused: true, ...(reason === 'OPTOUT' ? { sellerOptOut: true } : {}) },
+          });
+          return;
+        }
+        const stamp = Number(item.messageTimestamp);
+        const age = Date.now() - (stamp > 1e12 ? stamp : stamp * 1000);
+        if (
+          media ||
+          !phone ||
+          !Number.isFinite(age) ||
+          age > 120000 ||
+          age < -30000 ||
+          channel.status !== 'CONNECTED' ||
+          chat.sellerPaused ||
+          chat.sellerOptOut
+        )
+          return;
+        const policy = await tx.sellerPolicy.findFirst({
+          where: { projectId: channel.projectId, enabled: true, channelId: instanceId },
+        });
+        if (policy)
+          return {
+            projectId: channel.projectId,
+            conversationId: chat.id,
+            eventId: message.id,
+            version: policy.version,
+          };
       });
+      if (received) {
+        const job = async () => {
+          try {
+            await autoReply(received);
+          } catch {
+            console.error('Falha ao processar Meu Vendedor');
+          }
+        };
+        if (process.env.CRM_TEST_MODE === 'true') await job();
+        else after(job);
+      }
     }
     return reply();
   } catch {

@@ -6,7 +6,7 @@ import { prisma as db } from '../lib/prisma';
 import { createOrUpdateDeduplicatedLead } from '../lib/leads';
 import { POST } from '../app/api/webhooks/whatsapp/route';
 import { sendWhatsAppMessage, manageChannel, getWhatsAppInstances } from '../app/actions/whatsapp';
-import { configureWolf, suggest, confirmAction } from '../app/actions/wolf';
+import { suggest, confirmAction } from '../app/actions/wolf';
 import { deleteStage, deletePipeline, updateStage } from '../app/actions/crm';
 
 test('integração do atendimento em banco de teste', async (t) => {
@@ -130,27 +130,10 @@ test('integração do atendimento em banco de teste', async (t) => {
     include: { messages: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1 } },
   });
   const latest = chat.messages[0].id;
-  mock.mock.mockImplementation(async () =>
-    Response.json({
-      status: 'completed',
-      output: [
-        {
-          type: 'message',
-          content: [
-            {
-              type: 'output_text',
-              text: JSON.stringify({ message: 'Pronto', privateTip: 'Interna', task: 'Retornar' }),
-            },
-          ],
-        },
-      ],
-    }),
-  );
-  const sk = 'sk-' + randomUUID();
-  assert.match(await configureWolf(projectId, sk, 'gpt-test'), /aprovado/);
-  assert.ok(!(await db.wolfConfig.findUniqueOrThrow({ where: { projectId } })).credential.includes(sk));
-  assert.equal((await suggest(projectId, id, 'Responder', '', latest)).advice?.message, 'Pronto');
-  assert.ok((await suggest(projectId, id, 'Responder', '', 'stale')).error);
+  const calls = mock.mock.callCount();
+  assert.equal((await suggest(projectId, id, false, latest)).source, 'Guia local');
+  assert.ok((await suggest(projectId, id, false, 'stale')).error);
+  assert.equal(mock.mock.callCount(), calls);
   const op = randomUUID();
   for (let i = 0; i < 2; i++)
     assert.equal(
@@ -168,7 +151,148 @@ test('integração do atendimento em banco de teste', async (t) => {
     );
   assert.equal(await db.task.count({ where: { projectId } }), 1);
   process.env.CRM_TEST_USER_ROLE = 'USER';
-  await assert.rejects(suggest(projectId, id, 'Responder', '', latest));
+  await assert.rejects(suggest(projectId, id, false, latest));
   await assert.rejects(manageChannel(projectId, channel.id, 'restore'));
+  await db.$disconnect();
+});
+
+import {
+  sellerState,
+  saveSellerConfig,
+  saveSource,
+  readSource,
+  simulateSeller,
+  setAutomatic,
+  pauseSeller,
+  extractSource,
+} from '../app/actions/seller';
+
+test('Meu Vendedor isola projetos, exige teste e limita tentativas em concorrência', async (t) => {
+  const url = new URL(process.env.DATABASE_URL!);
+  assert.equal(url.hostname, 'localhost');
+  assert.equal(url.pathname, '/crm_wolf_test');
+  assert.match(url.searchParams.get('host') || '', /^\/tmp\/nfs-wolf-[\w-]+$/);
+  Object.assign(process.env, {
+    CRM_TEST_MODE: 'true',
+    CRM_TEST_USER_ROLE: 'SUPERADMIN',
+    WEBHOOK_ENCRYPTION_KEY: randomUUID(),
+    EVOLUTION_WEBHOOK_SECRET: 'demo',
+    EVOLUTION_API_URL: 'https://example.invalid',
+    EVOLUTION_API_KEY: 'demo',
+    NEXTAUTH_URL: 'https://example.invalid',
+  });
+  const projectId = randomUUID(),
+    other = randomUUID(),
+    instance = randomUUID();
+  for (const id of [projectId, other]) await db.project.create({ data: { id, name: id } });
+  const channel = await db.whatsAppInstance.create({
+    data: { name: 'Teste', instanceName: instance, projectId, status: 'CONNECTED' },
+  });
+  const key = 'sk-' + randomUUID();
+  const source = { title: 'Mentoria', kind: 'Preços', url: '', active: true, body: 'Mentoria por R$ 1.500.' };
+  const data = new FormData();
+  data.set('file', new File(['Mentoria em grupo'], 'Fonte.md'));
+  assert.equal((await extractSource(projectId, data)).body, 'Mentoria em grupo');
+  assert.equal(await saveSource(projectId, source), '');
+  await saveSource(other, { ...source, body: 'privado de outra conta' });
+  await saveSource(projectId, { ...source, body: 'inativa do cliente', active: false });
+  const doc = (await sellerState(projectId)).sources.find((s) => s.active)!;
+  await assert.rejects(readSource(other, doc.id));
+  assert.ok(await saveSource(other, { ...source, id: doc.id, previous: doc.updatedAt.toISOString() }));
+  const payload = new FormData();
+  payload.set('credential', key);
+  assert.ok(await saveSellerConfig(other, payload, 10, channel.id));
+  assert.equal(await saveSellerConfig(projectId, payload, 3, channel.id), '');
+  const state = await sellerState(projectId);
+  assert.ok(!JSON.stringify(state).includes(key));
+  assert.ok(!(await db.wolfConfig.findUniqueOrThrow({ where: { projectId } })).credential.includes(key));
+  assert.ok(await setAutomatic(projectId, true, state.policy!.version));
+  let requests = 0,
+    sent = 0;
+  const mock = t.mock.method(globalThis, 'fetch', async (url: RequestInfo | URL, opts?: RequestInit) => {
+    if (String(url).includes('api.openai.com')) {
+      requests++;
+      const body = String(opts?.body);
+      assert.ok(!body.includes('privado de outra conta') && !body.includes('inativa do cliente'));
+      assert.ok(body.includes('Mentoria por R$ 1.500.'));
+      assert.equal(JSON.parse(body).store, false);
+      return Response.json({
+        status: 'completed',
+        output: [
+          {
+            type: 'message',
+            content: [
+              {
+                type: 'output_text',
+                text: JSON.stringify({
+                  atender: true,
+                  indice: 0,
+                  trecho: source.body,
+                  mensagem: 'A mentoria custa R$ 1.500.',
+                }),
+              },
+            ],
+          },
+        ],
+      });
+    }
+    assert.ok(String(url).includes('/sendText/' + instance));
+    sent++;
+    return Response.json({ key: { id: randomUUID() } });
+  });
+  const emit = async (
+    num: string,
+    content = 'Qual o preço da mentoria?',
+    id = randomUUID(),
+    stamp = Date.now(),
+  ) =>
+    POST(
+      new Request('https://example.invalid', {
+        method: 'POST',
+        headers: { 'webhook-authorization': 'demo' },
+        body: JSON.stringify({
+          instance,
+          event: 'messages.upsert',
+          data: {
+            messageTimestamp: stamp,
+            key: { fromMe: false, id, remoteJid: num + '@s.whatsapp.net' },
+            message: { conversation: content },
+          },
+        }),
+      }),
+    );
+  await emit('5511999990001');
+  assert.equal(requests, 0);
+  assert.ok('text' in (await simulateSeller(projectId, 'Qual o preço da mentoria?', true)));
+  assert.equal(sent, 0);
+  assert.equal(await setAutomatic(projectId, true, state.policy!.version), '');
+  await emit('5511999990001', 'SAIR');
+  await emit('5511999990001');
+  await emit('5511999990002', undefined, undefined, Date.now() - 900000);
+  await emit('5511999990003', 'Quero um atendente');
+  assert.equal(requests, 1);
+  const blocked = await db.conversation.findFirstOrThrow({
+    where: { instanceId: channel.id, whatsappId: '5511999990001' },
+  });
+  assert.equal(await pauseSeller(projectId, blocked.id, false), false);
+  const id = randomUUID();
+  await Promise.all([emit('5511999990004', undefined, id), emit('5511999990004', undefined, id)]);
+  assert.equal(requests, 2);
+  assert.equal(sent, 1);
+  await Promise.all([emit('5511999990005'), emit('5511999990006')]);
+  assert.equal(requests, 3);
+  assert.equal(sent, 2);
+  assert.equal((await sellerState(projectId)).used, 3);
+  assert.equal(mock.mock.callCount(), 5);
+  await saveSource(projectId, {
+    ...source,
+    id: doc.id,
+    previous: doc.updatedAt.toISOString(),
+    active: false,
+  });
+  assert.equal((await sellerState(projectId)).policy?.enabled, false);
+  process.env.CRM_TEST_USER_ROLE = 'USER';
+  await assert.rejects(sellerState(projectId));
+  await assert.rejects(saveSource(projectId, source));
   await db.$disconnect();
 });
