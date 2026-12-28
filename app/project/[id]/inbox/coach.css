@@ -1,0 +1,166 @@
+.wa dialog.coach {
+  width: min(94vw, 818px);
+  max-height: 92dvh;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  overflow: auto;
+  white-space: normal;
+  line-height: 1.5;
+  box-shadow: 0 28px 100px #0005;
+}
+.wa .coach header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 19px 24px;
+  border-bottom: 1px solid var(--line);
+  gap: 12px;
+}
+.wa .coach h2 {
+  font-size: 19px;
+  letter-spacing: -0.4px;
+}
+.wa .coach h2 svg,
+.wa .coach a {
+  color: var(--strong);
+}
+.wa .coach a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.wa .coach p,
+.wa .coach small {
+  font-size: 13px;
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
+.wa .coach header p {
+  margin-top: 3px;
+}
+.wa .coach-body {
+  display: grid;
+  grid-template-columns: 238px minmax(0, 1fr);
+}
+.wa .coach nav {
+  padding: 16px 10px;
+  background: var(--base);
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.wa .coach nav button {
+  font-size: 13px;
+  line-height: 1.3;
+  font-weight: 500;
+  text-align: left;
+  justify-content: start;
+  gap: 11px;
+  min-height: 44px;
+  border-color: transparent;
+  background: transparent;
+  white-space: normal;
+  padding: 10px;
+  color: var(--sub);
+}
+.wa .coach nav button:hover {
+  background: var(--soft);
+  color: var(--fg);
+}
+.wa .coach nav button[aria-pressed='true'] {
+  background: var(--tint);
+  color: var(--strong);
+  font-weight: 600;
+}
+.wa .coach svg {
+  flex-shrink: 0;
+}
+.wa .coach-main {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 15px;
+  padding: 23px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+.wa .coach-main .coach-quote {
+  border-left: 2px solid var(--line);
+  padding-left: 13px;
+}
+.wa .coach-insight strong {
+  display: flex;
+  align-items: center;
+  color: var(--blue);
+  gap: 6px;
+  font-size: 13px;
+}
+.wa .coach-insight p {
+  margin-top: 5px;
+  color: var(--fg);
+  font-size: 14px;
+}
+.wa .coach-copy {
+  background: var(--tint);
+  padding: 15px 17px;
+  border-radius: 13px;
+}
+.wa .coach-copy small {
+  color: var(--strong);
+  font-weight: 600;
+}
+.wa .coach-copy blockquote {
+  white-space: pre-wrap;
+  margin-top: 4px;
+}
+.wa .coach-main button {
+  min-height: 40px;
+}
+.wa .coach-main footer {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  display: grid;
+  gap: 8px;
+  margin-top: auto;
+}
+.wa .coach textarea {
+  width: 100%;
+  margin-top: 6px;
+  resize: vertical;
+  font-size: 15px;
+}
+.wa .coach .warn {
+  color: var(--red);
+}
+@media (max-width: 720px) {
+  .wa .coach-body {
+    display: block;
+  }
+  .wa .coach header,
+  .wa .coach-main {
+    padding: 14px;
+    gap: 12px;
+  }
+  .wa .coach nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px;
+    padding: 7px;
+    border-right: none;
+  }
+  .wa .coach nav button {
+    font-size: 12px;
+    gap: 6px;
+    padding: 5px;
+    min-height: 38px;
+  }
+  .wa .coach-main .bar button {
+    flex: auto;
+  }
+  .wa .coach-main select {
+    width: 100%;
+  }
+}

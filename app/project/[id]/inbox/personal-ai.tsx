@@ -66,7 +66,10 @@ export function PersonalAI({ disabled, draft, incoming, revision, insert }: Prop
             <X size={16} />
           </button>
         </div>
-        <p className="sub">Entre na sua conta em outra aba. Só o que você colar lá será compartilhado.</p>
+        <p className="sub">
+          Uso manual em outra aba. Copie o pedido e cole a resposta aqui. Só o que você colar no serviço será
+          compartilhado.
+        </p>
         <div className="bar" role="group" aria-label="Escolha sua IA">
           {(Object.keys(providers) as Provider[]).map((s) => (
             <button type="button" key={s} aria-pressed={s === service} onClick={() => setService(s)}>
@@ -74,6 +77,17 @@ export function PersonalAI({ disabled, draft, incoming, revision, insert }: Prop
             </button>
           ))}
         </div>
+        {service === 'Muse' ? (
+          <p className="sub">
+            A integração direta do Muse aguarda aprovação da Meta. Por enquanto, o acesso é manual.
+          </p>
+        ) : (
+          <p className="sub">
+            Para gerar sugestões dentro da conversa, peça ao administrador para conectar a API{' '}
+            {service === 'Claude' ? 'da Anthropic' : 'da OpenAI'} em Meu Vendedor → Integração. A API é
+            cobrada separadamente da assinatura.
+          </p>
+        )}
         {service === 'ChatGPT' && (
           <p className="sub">Você pode selecionar seu GPT de vendas na aba do ChatGPT.</p>
         )}

@@ -1,4 +1,6 @@
 'use client';
+import type { Provider } from '@/lib/seller-providers';
+
 import { useState, useEffect, useRef } from 'react';
 import {
   BookOpen,
@@ -54,7 +56,8 @@ export function SellerPanel({
   ready: boolean;
 }) {
   const [state, setState] = useState<State>();
-  const [tab, select] = useState('Base de conhecimento');
+  const [provider, choose] = useState<Provider>('Groq');
+  const [tab, select] = useState('Integração');
   const [error, notify] = useState('');
   const [busy, setBusy] = useState(false);
   const [draft, edit] = useState<Material>(empty);
@@ -70,7 +73,8 @@ export function SellerPanel({
       .then((s) => {
         if (current) {
           setState(s);
-          setLimit(s.policy?.dailyLimit || 20);
+          choose(s.provider ?? 'Groq');
+          setLimit(s.policy?.dailyLimit || 10);
           setChannel(s.policy?.channelId || '');
         }
       })
@@ -98,7 +102,7 @@ export function SellerPanel({
   const enabled = !!policy?.enabled;
   const connected = ready && channels.some((c) => c.id === policy?.channelId && c.status === 'CONNECTED');
   const canEnable = !!(active && connected && policy?.tested && state.configured);
-  const unsaved = channel !== (policy?.channelId || '') || limit !== (policy?.dailyLimit || 20);
+  const unsaved = channel !== (policy?.channelId || '') || limit !== (policy?.dailyLimit || 10);
   function open(data: Material) {
     notify('');
     edit(data);
@@ -150,7 +154,9 @@ export function SellerPanel({
         <ShieldCheck size={16} />
         Base exclusiva de <strong>{state.name}</strong>
       </p>
-      <div className="bar seller-tabs">{['Base de conhecimento', 'Testar', 'Automação'].map(button)}</div>
+      <div className="bar seller-tabs">
+        {['Integração', 'Base de conhecimento', 'Testar', 'Automação'].map(button)}
+      </div>
       {error && (
         <p className="warn" role="status">
           {error}
@@ -228,8 +234,8 @@ export function SellerPanel({
               <strong>Uso pessoal na Inbox</strong>
             </div>
             <p>
-              O guia local funciona sem chave. Em Minha IA, cada vendedor usa ChatGPT, Claude ou Muse em outra
-              aba e escolhe o que copiar. A automação usa a API do projeto.
+              O guia de vendas usa regras e funciona sem chave. Em Minha IA, cada vendedor usa ChatGPT, Claude
+              ou Muse em outra aba e escolhe o que copiar. A automação usa a API do projeto.
             </p>
           </section>
         </>
@@ -251,8 +257,8 @@ export function SellerPanel({
             />
           </label>
           <p className="sub">
-            A busca local é gratuita. O teste com a OpenAI usa a API do projeto e conta no limite. Nenhuma
-            mensagem é enviada ao WhatsApp.
+            A busca local é gratuita. O teste usa a IA configurada e conta no limite. Nenhuma mensagem é
+            enviada ao WhatsApp.
           </p>
           <div className="bar">
             {[false, true].map((api) => (
@@ -263,7 +269,7 @@ export function SellerPanel({
                 onClick={() =>
                   run(async () => {
                     show(undefined);
-                    const r = await simulateSeller(projectId, question, api);
+                    const r = await simulateSeller(projectId, question, api, state.provider);
                     if ('text' in r) show({ text: r.text, source: r.source, api });
                     else notify(r.error || 'Sem resposta.');
                     await reload();
@@ -271,12 +277,12 @@ export function SellerPanel({
                 }
               >
                 {api ? <Sparkles size={16} /> : <BookOpen size={16} />}
-                {api ? 'Testar com OpenAI' : 'Buscar na base'}
+                {api ? 'Testar com ' + (state.provider ?? 'IA') : 'Buscar na base'}
               </button>
             ))}
           </div>
           {!active && <p className="warn">Ative uma fonte primeiro.</p>}
-          {!state.configured && <p>Para testar a geração, configure a chave em Automação.</p>}
+          {!state.configured && <p>Para testar a geração, escolha um provedor na aba Integração.</p>}
           {result && (
             <section className="seller-result">
               <b>{result.api ? 'Resposta simulada' : 'Trecho encontrado'}</b>
@@ -285,6 +291,179 @@ export function SellerPanel({
             </section>
           )}
         </>
+      )}
+      {tab === 'Integração' && (
+        <section>
+          <div className="bar spread">
+            <strong>{state.provider ? 'Configurado · ' + state.provider : 'Conectar uma IA'}</strong>
+            <span className="sub">{state.used} chamadas hoje</span>
+          </div>
+          <p className="sub">
+            Escolha uma IA para toda a equipe deste projeto. Na conversa, abra Meu Vendedor, clique em Gerar e
+            revise o rascunho. Salvar a configuração não envia mensagens.
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const payload = new FormData(e.currentTarget);
+              run(async () => {
+                const value = key.current?.value.trim() || '';
+
+                payload.set('provider', provider);
+                payload.set('credential', value);
+                const msg = await saveSellerConfig(projectId, payload, limit, channel);
+                if (msg) return notify(msg);
+                if (key.current) key.current.value = '';
+                await reload();
+                show(undefined);
+                notify(
+                  'Configuração salva. Abra uma conversa e clique em Meu Vendedor. Automação desligada.',
+                );
+              });
+            }}
+          >
+            <label>
+              Provedor de texto
+              <select
+                disabled={busy}
+                value={provider}
+                onChange={(e) => {
+                  choose(e.target.value as Provider);
+                  notify('');
+                  if (e.target.value === 'Groq') setLimit(Math.min(10, limit));
+                }}
+              >
+                <option value="Groq">Groq · Cota gratuita da No Front</option>
+                <option value="Claude">Claude · Chave de API da Anthropic</option>
+                <option value="OpenAI">OpenAI (ChatGPT) · Chave de API da OpenAI</option>
+              </select>
+            </label>
+            <p className="sub">
+              Ao pedir uma sugestão, {provider} recebe a pergunta, até 12 mensagens, trechos da base e, se
+              houver, o rascunho ou a transcrição. Você revisa antes de enviar.
+            </p>
+            {provider === 'Groq' ? (
+              <>
+                <strong>
+                  {state.groqReady ? 'Até 10 chamadas diárias por projeto' : 'Aguardando a chave da No Front'}
+                </strong>
+                <p className="sub">
+                  Somente texto. A cota compartilhada pode acabar antes do seu limite. Sem troca automática
+                  para um serviço pago.
+                </p>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <input
+                    style={{ width: 18, height: 18, flexShrink: 0 }}
+                    type="checkbox"
+                    name="consent"
+                    value="yes"
+                    required
+                    disabled={!state.groqReady}
+                  />
+                  Autorizo o envio desses textos à Groq para gerar sugestões e testes neste projeto.
+                </label>
+              </>
+            ) : (
+              <label>
+                Chave de API (token) · {provider === 'OpenAI' ? 'GPT-4.1 mini' : 'Claude Haiku 5.5'}
+                <input
+                  key={provider}
+                  ref={key}
+                  type="password"
+                  autoComplete="off"
+                  required={state.provider !== provider}
+                  placeholder={
+                    state.provider === provider
+                      ? 'Chave salva · preencha apenas para trocar'
+                      : provider === 'Claude'
+                        ? 'sk-ant-…'
+                        : 'sk-…'
+                  }
+                />
+                <span className="sub">
+                  A assinatura do {provider === 'Claude' ? 'Claude' : 'ChatGPT'} não conecta sua conta ao CRM.
+                  Use uma chave de API com saldo ou faturamento ativo. O provedor cobra o uso separadamente.{' '}
+                  <a
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    href={
+                      provider === 'Claude'
+                        ? 'https://platform.claude.com/settings/keys'
+                        : 'https://platform.openai.com/api-keys'
+                    }
+                  >
+                    Obter chave de {provider} ↗
+                  </a>
+                </span>
+              </label>
+            )}
+            {state.provider && provider !== state.provider && (
+              <p>Salvar substitui a integração com {state.provider} e remove a credencial anterior.</p>
+            )}
+            <div className="seller-fields">
+              {provider !== 'Groq' && (
+                <label>
+                  Número para automação
+                  <select value={channel} onChange={(e) => setChannel(e.target.value)}>
+                    <option value="">Escolher depois</option>
+                    {channels
+                      .filter((c) => c.status !== 'ARCHIVED')
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                          {c.status === 'CONNECTED' ? '' : ' · Desconectado'}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              )}
+              <label>
+                Limite diário
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  max={provider === 'Groq' ? 10 : 500}
+                  value={limit || ''}
+                  onChange={(e) => setLimit(Number(e.target.value))}
+                />
+              </label>
+            </div>
+            <div className="bar">
+              <p className="sub">Testes e tentativas contam no limite. Renovação à meia-noite UTC.</p>
+              <button
+                className="primary"
+                disabled={busy || (provider === 'Groq' && !state.groqReady)}
+                type="submit"
+              >
+                {enabled ? 'Salvar e pausar' : 'Salvar configuração'}
+              </button>
+              {state.configured && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    if (confirm('Pausar a automação e desconectar a IA deste projeto?'))
+                      run(async () => {
+                        await removeSellerKey(projectId);
+                        await reload();
+                        show(undefined);
+                      });
+                  }}
+                >
+                  Desconectar {state.provider}
+                </button>
+              )}
+            </div>
+          </form>
+          <section>
+            <strong>Muse · Aguardando aprovação da Meta</strong>
+            <p className="sub">
+              A integração direta ainda não está disponível. Em Minha IA, você pode abrir o serviço em outra
+              aba e copiar o texto manualmente.
+            </p>
+          </section>
+        </section>
       )}
       {tab === 'Automação' && (
         <>
@@ -295,7 +474,7 @@ export function SellerPanel({
                 Respostas automáticas
               </strong>
               <span className="sub">
-                {state.used} / {policy?.dailyLimit || 20} chamadas hoje
+                {state.used} / {policy?.dailyLimit || 10} chamadas hoje
               </span>
             </div>
             {enabled && (
@@ -316,96 +495,22 @@ export function SellerPanel({
               O Meu Vendedor responde a novas mensagens de texto mesmo com a equipe offline. Ao assumir a
               conversa no CRM, você pausa a automação para esse contato.
             </p>
-            <p className="sub">
-              A API da OpenAI é cobrada à parte. Cada pedido pode enviar a pergunta, até quatro mensagens
-              anteriores e trechos das fontes ativas. Testes, sugestões e tentativas contam na cota, renovada
-              à meia-noite UTC.
-            </p>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                run(async () => {
-                  const value = key.current?.value.trim() || '';
-                  if (!state.configured && !value) return notify('Informe a chave da OpenAI deste projeto.');
-                  const payload = new FormData();
-                  payload.set('credential', value);
-                  const msg = await saveSellerConfig(projectId, payload, limit, channel);
-                  if (msg) return notify(msg);
-                  if (key.current) key.current.value = '';
-                  await reload();
-                  show(undefined);
-                  notify('Salvo com automação desligada. Faça um teste antes de ativar.');
-                });
-              }}
-            >
-              <label>
-                Chave de API da OpenAI · GPT-4.1 mini
-                <input
-                  type="password"
-                  ref={key}
-                  autoComplete="off"
-                  placeholder={state.configured ? 'Chave salva · preencha apenas para trocar' : 'sk-…'}
-                />
-              </label>
-              <div className="seller-fields">
-                <label>
-                  Número do WhatsApp
-                  <select value={channel} onChange={(e) => setChannel(e.target.value)}>
-                    <option value="">Escolher depois</option>
-                    {channels
-                      .filter((c) => c.status !== 'ARCHIVED')
-                      .map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                          {c.status === 'CONNECTED' ? '' : ' · Desconectado'}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-                <label>
-                  Limite diário
-                  <input
-                    required
-                    type="number"
-                    min={1}
-                    max={500}
-                    value={limit || ''}
-                    onChange={(e) => setLimit(Number(e.target.value))}
-                  />
-                </label>
-              </div>
-              <div className="bar">
-                <button disabled={busy} type="submit">
-                  {enabled ? 'Salvar e pausar' : 'Salvar configuração'}
-                </button>
-                {state.configured && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      if (confirm('Pausar a automação e remover a chave deste projeto?'))
-                        run(async () => {
-                          await removeSellerKey(projectId);
-                          await reload();
-                          show(undefined);
-                        });
-                    }}
-                  >
-                    Remover chave
-                  </button>
-                )}
-              </div>
-            </form>
+            {state.provider === 'Groq' && (
+              <p>
+                A Groq só gera sugestões para revisão. Para automatizar, configure uma chave própria na aba
+                Integração.
+              </p>
+            )}
           </section>
-          {!enabled && (
+          {!enabled && state.provider !== 'Groq' && (
             <section>
               <strong>Antes de ativar</strong>
               <p>
                 {[
                   !active && 'Ative uma fonte',
-                  !state.configured && 'Salve a chave',
+                  !state.configured && 'Configure a IA',
                   !connected && 'Conecte o número',
-                  !policy?.tested && 'Teste com a OpenAI',
+                  !policy?.tested && 'Teste com a IA',
                   unsaved && 'Salve as alterações',
                 ]
                   .filter(Boolean)

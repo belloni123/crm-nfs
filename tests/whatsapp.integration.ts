@@ -210,6 +210,22 @@ test('Meu Vendedor isola projetos, exige teste e limita tentativas em concorrên
   let requests = 0,
     sent = 0;
   const mock = t.mock.method(globalThis, 'fetch', async (url: RequestInfo | URL, opts?: RequestInit) => {
+    if (String(url).includes('api.groq.com') || String(url).includes('api.anthropic.com')) {
+      const headers = new Headers(opts?.headers);
+      const text = JSON.stringify({
+        atender: true,
+        indice: 0,
+        trecho: source.body,
+        mensagem: 'A mentoria custa R$ 1.500.',
+      });
+      assert.ok(!String(opts?.body).includes('privado de outra conta'));
+      if (String(url).includes('api.groq.com')) {
+        assert.equal(headers.get('authorization'), 'Bearer gsk_test_shared');
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { content: text } }] });
+      }
+      assert.equal(headers.get('x-api-key'), 'sk-ant-credential-for-test');
+      return Response.json({ stop_reason: 'end_turn', content: [{ type: 'text', text }] });
+    }
     if (String(url).includes('api.openai.com')) {
       requests++;
       const body = String(opts?.body);
@@ -284,6 +300,31 @@ test('Meu Vendedor isola projetos, exige teste e limita tentativas em concorrên
   assert.equal(sent, 2);
   assert.equal((await sellerState(projectId)).used, 3);
   assert.equal(mock.mock.callCount(), 5);
+  const form = new FormData();
+  form.set('provider', 'Claude');
+  assert.ok(await saveSellerConfig(projectId, form, 10, ''));
+  form.set('credential', 'sk-ant-credential-for-test');
+  assert.equal(await saveSellerConfig(projectId, form, 10, ''), '');
+  const ask = (p: 'OpenAI' | 'Claude' | 'Groq') =>
+    simulateSeller(projectId, 'Qual o preço da mentoria?', true, p);
+  assert.ok('error' in (await ask('OpenAI')));
+  assert.ok('text' in (await ask('Claude')));
+  form.delete('credential');
+  form.set('provider', 'Groq');
+  process.env.NOFRONT_GROQ_API_KEY = 'gsk_test_shared';
+  assert.ok(await saveSellerConfig(projectId, form, 5, ''));
+  form.set('consent', 'yes');
+  assert.ok(await saveSellerConfig(projectId, form, 11, ''));
+  assert.equal(await saveSellerConfig(projectId, form, 5, channel.id), '');
+  assert.ok('error' in (await ask('Claude')));
+  const attempts = await Promise.all([ask('Groq'), ask('Groq')]);
+  assert.equal(attempts.filter((r) => 'text' in r).length, 1);
+  const updated = await sellerState(projectId);
+  assert.equal(updated.policy?.enabled, false);
+  assert.ok(await setAutomatic(projectId, true, updated.policy!.version));
+  assert.equal(mock.mock.callCount(), 7);
+  assert.equal(sent, 2);
+  delete process.env.NOFRONT_GROQ_API_KEY;
   await saveSource(projectId, {
     ...source,
     id: doc.id,

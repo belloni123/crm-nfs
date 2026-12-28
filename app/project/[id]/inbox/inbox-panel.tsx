@@ -1,4 +1,5 @@
 'use client';
+import type { Provider } from '@/lib/seller-providers';
 
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
@@ -8,16 +9,13 @@ import {
   Send,
   Sparkles,
   Paperclip,
-  LockKeyhole,
   Check,
   CheckCheck,
   ImagePlus,
   ChevronLeft,
   PanelRight,
   Settings,
-  CornerDownLeft,
   ListChecks,
-  RefreshCw,
   X,
 } from 'lucide-react';
 import {
@@ -28,7 +26,8 @@ import {
   associateLeadToConversation,
 } from '@/app/actions/whatsapp';
 import { createLead } from '@/app/actions/crm';
-import { suggest, confirmAction } from '@/app/actions/wolf';
+import { CoachPanel } from './coach-panel';
+import { confirmAction } from '@/app/actions/wolf';
 import { pauseSeller } from '@/app/actions/seller';
 import { WhatsAppIcon } from '@/components/whatsapp-icon';
 import { TalkMedia, VoiceRecorder, attachment, type Attachment } from './media';
@@ -44,7 +43,9 @@ type Props = {
   stages: { name: string; id: string; pipeline: { name: string } }[];
   ready: boolean;
   admin: boolean;
-  apiReady: boolean;
+  apiReady: Provider | undefined;
+  localAI: boolean;
+  localSpeech: boolean;
   autoChannel: string | null;
 };
 const display = (c: Chat) =>
@@ -222,6 +223,9 @@ function Thread({
   save,
   ready,
   apiReady,
+  localAI,
+  localSpeech,
+  admin,
   autoChannel,
   stages,
   leads,
@@ -289,22 +293,6 @@ function Thread({
     } finally {
       setBusy(false);
     }
-  }
-  function ask(alternate = false, useApi = false) {
-    run(async () => {
-      const r = await suggest(projectId, id, alternate, last, useApi);
-      if (!r.advice) {
-        setError(r.error || 'Sugestão indisponível.');
-        return;
-      }
-      setProposal({ advice: r.advice, latest: last, source: r.source, leadId: r.leadId });
-      setResult('');
-    });
-  }
-  function insert() {
-    if (!current || (draft.text && !confirm('Substituir o texto deste rascunho?'))) return;
-    save({ ...draft, text: current.advice.message, nonce: undefined });
-    input.current?.focus();
   }
   const image = draft.file?.data.startsWith('data:image/');
   function attach(file?: File) {
@@ -486,36 +474,6 @@ function Thread({
           <div ref={end} />
         </div>
         <div className="editor">
-          {current && (
-            <div className="wolf">
-              <div className="bar spread">
-                <strong className="bar lime">
-                  <Sparkles size={17} /> Meu Vendedor <small>{current.source}</small>
-                </strong>
-                <button onClick={() => setProposal(null)} aria-label="Fechar sugestão">
-                  <X size={15} />
-                </button>
-              </div>
-              <p className="sub">
-                <LockKeyhole size={13} /> {current.advice.privateTip}
-              </p>
-              {current.advice.message && (
-                <>
-                  <blockquote>{current.advice.message}</blockquote>
-                  <div className="bar">
-                    <button className="primary" disabled={busy} onClick={insert}>
-                      <CornerDownLeft size={15} />
-                      Inserir no rascunho
-                    </button>
-                    <button disabled={busy} onClick={() => ask(true)}>
-                      <RefreshCw size={14} />
-                      Outra opção
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
           {stale && <p className="warn">Conversa alterada. Peça uma nova sugestão.</p>}
           {error && (
             <p className="warn" role="alert">
@@ -606,19 +564,31 @@ function Thread({
               )}
             </div>
             <div className="bar ai-tools">
-              <button className="lime" disabled={busy} onClick={() => ask()}>
-                <Sparkles size={16} />
-                {busy ? 'Aguarde…' : 'Meu Vendedor'}
-              </button>
-              {apiReady && (
-                <button
-                  disabled={busy || chat.sellerOptOut}
-                  title="Usa uma chamada da API do projeto"
-                  onClick={() => ask(false, true)}
-                >
-                  Gerar com OpenAI
-                </button>
-              )}
+              <CoachPanel
+                project={projectId}
+                id={id}
+                last={last}
+                leadId={chat.leadId}
+                name={display(chat)}
+                api={apiReady}
+                admin={admin}
+                localAI={localAI}
+                localSpeech={localSpeech}
+                blocked={busy || chat.sellerOptOut || !!draft.file}
+                history={messages}
+                draft={draft.text}
+                onResult={(data) => {
+                  setProposal(data);
+                  setResult('');
+                }}
+                insert={(message) => {
+                  if (draft.text && draft.text !== message && !confirm('Substituir o texto deste rascunho?'))
+                    return false;
+                  save({ ...draft, text: message, nonce: undefined });
+                  requestAnimationFrame(() => input.current?.focus());
+                  return true;
+                }}
+              />
               <PersonalAI
                 disabled={busy || !!draft.file}
                 draft={draft.text}
@@ -780,9 +750,9 @@ function Thread({
         <details>
           <summary>Contexto do Meu Vendedor</summary>
           <p>
-            O guia local orienta por tema e mostra trechos das fontes ativas. Gerar com OpenAI usa a API do
-            projeto quando configurada. A opção Minha IA abre o serviço em outra aba. Só compartilhe o que
-            puder colar na sua conta pessoal.
+            O guia local sugere textos e mostra fontes ativas. Apenas a resposta escolhida entra no rascunho.
+            Gerar com IA usa o provedor configurado no projeto. A opção Minha IA abre o serviço em outra aba.
+            Só compartilhe o que puder colar na sua conta pessoal.
           </p>
         </details>
       </aside>

@@ -1,4 +1,5 @@
 'use server';
+import { models, providerFor, projectCap, type Provider } from '@/lib/seller-providers';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { connectionReady } from '@/lib/channel';
@@ -28,7 +29,16 @@ export async function sellerState(projectId: string) {
       select: { id: true, status: true, createdAt: true, source: true },
     }),
   ]);
-  return { name: project.name, policy, sources, configured: !!credentials, used, logs };
+  return {
+    name: project.name,
+    policy,
+    sources,
+    provider: providerFor(credentials?.model),
+    groqReady: !!process.env.NOFRONT_GROQ_API_KEY?.trim(),
+    configured: !!credentials,
+    used,
+    logs,
+  };
 }
 export async function readSource(projectId: string, id: string) {
   await admin(projectId);
@@ -145,7 +155,9 @@ export async function saveSellerConfig(
   dailyLimit: number,
   channelId: string,
 ) {
-  await admin(projectId);
+  const { user } = await admin(projectId);
+  const provider = String(payload.get('provider') ?? 'OpenAI') as Provider;
+  if (!Object.hasOwn(models, provider)) return 'Selecione uma IA válida.';
   const key = String(payload.get('credential') || '').trim();
   if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 500)
     return 'Selecione entre 1 e 500 chamadas por dia.';
@@ -156,18 +168,30 @@ export async function saveSellerConfig(
     }))
   )
     return 'Canal indisponível.';
-  if (key && !/^sk-[A-Za-z0-9_-]{12,500}$/.test(key)) return 'Confira a chave da API.';
-  const credential = key ? encryptWebhookHeaders({ key }) : null;
-  if (
-    !credential &&
-    !(await prisma.wolfConfig.findUnique({ where: { projectId }, select: { projectId: true } }))
+  const shared = provider === 'Groq';
+  if (shared) {
+    if (key || payload.get('consent') !== 'yes') return 'Autorize o uso da Groq para este projeto.';
+    if (!process.env.NOFRONT_GROQ_API_KEY?.trim()) return 'Aguardando a chave da No Front.';
+    if (dailyLimit > projectCap) return 'Limite máximo de 10 chamadas por dia.';
+  } else if (
+    key &&
+    !(provider === 'Claude' ? /^sk-ant-[A-Za-z0-9_-]{12,500}$/ : /^sk-(?!ant-)[A-Za-z0-9_-]{12,500}$/).test(
+      key,
+    )
   )
-    return 'Informe a chave do projeto.';
+    return 'Confira a chave de API de ' + provider + '.';
+  const credential = shared
+    ? encryptWebhookHeaders({ consent: user.id, acceptedAt: new Date().toISOString(), projectId })
+    : key
+      ? encryptWebhookHeaders({ key })
+      : null;
   const values = { channelId: channelId || null, dailyLimit };
-  await prisma.$transaction(async (tx) => {
+  return prisma.$transaction(async (tx) => {
     await projectLock(tx, projectId);
+    if (!credential && !(await tx.wolfConfig.findFirst({ where: { projectId, model: models[provider] } })))
+      return 'Informe a chave do projeto.';
     if (credential) {
-      const data = { credential, model: 'gpt-4.1-mini' };
+      const data = { credential, model: models[provider] };
       await tx.wolfConfig.upsert({ where: { projectId }, create: { projectId, ...data }, update: data });
     }
     await tx.sellerPolicy.upsert({
@@ -175,8 +199,8 @@ export async function saveSellerConfig(
       create: { projectId, ...values },
       update: { ...values, ...reset },
     });
+    return '';
   });
-  return '';
 }
 export async function removeSellerKey(projectId: string) {
   await admin(projectId);
@@ -193,6 +217,8 @@ export async function setAutomatic(projectId: string, enabled: boolean, version:
     const policy = await tx.sellerPolicy.findUnique({ where: { projectId } });
     if (!policy || typeof enabled !== 'boolean') return 'Salve as configurações primeiro.';
     if (enabled) {
+      if ((await tx.wolfConfig.findUnique({ where: { projectId } }))?.model === models.Groq)
+        return 'Groq disponível apenas para sugestões.';
       if (!policy.tested || !policy.channelId || policy.version !== version)
         return 'Execute um teste com a configuração atual.';
       const channel = await tx.whatsAppInstance.findFirst({
@@ -209,10 +235,16 @@ export async function setAutomatic(projectId: string, enabled: boolean, version:
     return '';
   });
 }
-export async function simulateSeller(projectId: string, question: string, useApi: boolean) {
+export async function simulateSeller(
+  projectId: string,
+  question: string,
+  useApi: boolean,
+  provider: Provider = 'OpenAI',
+) {
   await admin(projectId);
   if (!question.trim() || question.length > 900) return { error: 'Use uma pergunta de até 900 caracteres.' };
-  if (useApi === true) return generate(projectId, question, 'TEST');
+  if (useApi === true)
+    return generate(projectId, question, 'TEST', undefined, undefined, [], undefined, undefined, provider);
   const ref = (await contextFor(projectId, question))[0];
   return ref
     ? { source: ref.source, text: ref.body }

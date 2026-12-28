@@ -1,5 +1,7 @@
+import { models, providerFor, projectCap, type Provider } from '@/lib/seller-providers';
 import { decryptWebhookHeaders } from './webhooks';
 import { prisma } from './prisma';
+import { strategy, methods, actions, guide, type Coaching } from './coach';
 import { redact } from './wolf';
 import { lockEvent } from './channel';
 import type { Prisma } from '@prisma/client';
@@ -129,77 +131,227 @@ export function validateReply(a: unknown, refs: Reference[]) {
   if (numbers(mensagem).some((n) => !numbers(trecho).includes(n))) return null;
   return { text: mensagem.trim(), source: ref.source };
 }
-export async function answerWithAI(key: string, query: string, refs: Reference[], history: string[]) {
-  const result = await fetch('https://api.openai.com/v1/responses', {
-    method: 'POST',
-    redirect: 'error',
-    cache: 'no-store',
-    signal: AbortSignal.timeout(18000),
-    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: 'gpt-4.1-mini',
-      store: false,
-      instructions,
-      max_output_tokens: 540,
-      input: JSON.stringify({
-        mensagem: redact(query.slice(0, 1400)),
-        historico: history.slice(-4).map((x) => redact(x.slice(0, 450))),
-        fontes: refs.map((r, indice) => ({ indice, titulo: r.source, texto: r.body })),
-      }),
-      text: {
-        format: {
-          type: 'json_schema',
-          name: 'resposta',
-          strict: true,
-          schema: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              atender: { type: 'boolean' },
-              indice: { type: 'integer' },
-              trecho: { type: 'string' },
-              mensagem: { type: 'string' },
-            },
-            required: ['atender', 'indice', 'trecho', 'mensagem'],
+export async function answerWithAI(
+  key: string,
+  query: string,
+  refs: Reference[],
+  history: string[],
+  coach?: Coaching,
+  local = false,
+  provider: Provider = 'OpenAI',
+) {
+  const seed = coach ? guide(query, coach.goal, coach.draft, coach.alternate) : null;
+  const payload = {
+    model: 'gpt-4.1-mini',
+    store: false,
+    instructions: coach
+      ? strategy +
+        ' ' +
+        methods[coach.goal] +
+        (coach.alternate ? ' Mude o enfoque da primeira opção.' : '') +
+        ' Para orientação sem afirmações factuais, use indice -1 e trecho vazio. Preencha dica e tarefa sem dados pessoais. Sua única tarefa é ' +
+        actions[coach.goal] +
+        '. Adapte o modeloDeAbordagem ao contexto, respeitando a intenção daquele exemplo. ' +
+        (coach.goal === 'profile'
+          ? 'Use atender=true para análise segura, mensagem vazia, dica com evidência e tarefa interna.'
+          : '')
+      : instructions,
+    max_output_tokens: 540,
+    input: JSON.stringify({
+      mensagem: redact(query.slice(0, 1400)),
+      ...(coach && seed
+        ? {
+            objetivo: seed.focus || actions[coach.goal],
+            rascunho: coach.goal === 'rewrite' ? redact(coach.draft) : undefined,
+            modeloDeAbordagem: redact(seed.message),
+            foco: redact(seed.privateTip),
+          }
+        : {}),
+      historico: history.slice(coach ? -12 : -4).map((x) => redact(x.slice(0, 450))),
+      fontes: refs.map((r, indice) => ({
+        indice,
+        titulo: coach ? redact(r.source) : r.source,
+        texto: coach ? redact(r.body) : r.body,
+      })),
+    }),
+    text: {
+      format: {
+        type: 'json_schema',
+        name: 'resposta',
+        strict: true,
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            atender: { type: 'boolean' },
+            indice: { type: 'integer' },
+            trecho: { type: 'string' },
+            mensagem: { type: 'string' },
+            ...(coach ? { dica: { type: 'string' }, tarefa: { type: 'string' } } : {}),
           },
+          required: ['atender', 'indice', 'trecho', 'mensagem', ...(coach ? ['dica', 'tarefa'] : [])],
         },
       },
-    }),
-  });
-  if (!result.ok) throw Error('API');
-  const data = await result.json();
-  if (data.status !== 'completed') throw Error('API');
-  const text = data.output
-    ?.find((v: { type: string }) => v.type === 'message')
-    ?.content?.find((v: { type: string }) => v.type === 'output_text')?.text;
-  return text ? validateReply(JSON.parse(text), refs) : null;
+    },
+  };
+
+  let text: string | undefined;
+  if (local && coach) {
+    const result = await fetch('http://127.0.0.1:11434/api/chat', {
+      method: 'POST',
+      redirect: 'error',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(60000),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'qwen3.5:4b',
+        stream: false,
+        think: false,
+        options: { num_ctx: 6144, num_predict: 540, temperature: coach.alternate ? 0.5 : 0.1 },
+        messages: [
+          {
+            role: 'system',
+            content:
+              payload.instructions +
+              ' Se for seguro sugerir uma resposta, use atender=true. Responda em português em todos os campos. Não use termos técnicos na mensagem. Se fontes estiver vazio, use indice=-1 e trecho vazio. Retorne somente JSON válido sem markdown com as chaves atender (booleano), indice (inteiro), trecho (texto), mensagem (texto), dica (texto), tarefa (texto).',
+          },
+          { role: 'user', content: payload.input },
+        ],
+      }),
+    });
+    if (!result.ok) throw Error('local');
+    const localData = await result.json();
+    if (typeof localData.message?.content === 'string')
+      text = localData.message.content
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/, '');
+  } else if (provider === 'Groq' || provider === 'Claude') {
+    const shared = provider === 'Groq';
+    const messages = [{ role: 'user', content: payload.input }];
+    const { schema } = payload.text.format;
+    const result = await fetch(
+      shared ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.anthropic.com/v1/messages',
+      {
+        method: 'POST',
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(24000),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(shared
+            ? { Authorization: 'Bearer ' + key }
+            : { 'x-api-key': key, 'anthropic-version': '2026-10-21' }),
+        },
+        body: JSON.stringify(
+          shared
+            ? {
+                model: models.Groq,
+                messages: [{ role: 'system', content: payload.instructions }, ...messages],
+                max_completion_tokens: 1200,
+                reasoning_effort: 'low',
+                response_format: {
+                  type: 'json_schema',
+                  json_schema: { schema, name: 'resposta', strict: true },
+                },
+              }
+            : {
+                model: models.Claude,
+                system: payload.instructions,
+                messages,
+                max_tokens: 1200,
+                output_config: { format: { type: 'json_schema', schema } },
+              },
+        ),
+      },
+    );
+    if (!result.ok) throw Error(result.status === 429 ? 'quota' : 'API');
+    const data = await result.json();
+    if (shared && data.choices?.[0]?.finish_reason === 'stop') text = data.choices[0].message?.content;
+    if (!shared && data.stop_reason === 'end_turn')
+      text = data.content?.find((v: { type: string }) => v.type === 'text')?.text;
+  } else {
+    const result = await fetch('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      redirect: 'error',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(18000),
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!result.ok) throw Error('API');
+    const data = await result.json();
+    if (data.status !== 'completed') throw Error('API');
+    text = data.output
+      ?.find((v: { type: string }) => v.type === 'message')
+      ?.content?.find((v: { type: string }) => v.type === 'output_text')?.text;
+  }
+  if (!text) return null;
+  const dataOut = JSON.parse(text);
+  if (!coach) return validateReply(dataOut, refs);
+  const { atender, indice, trecho, mensagem, dica, tarefa } = dataOut ?? {};
+  if (
+    atender !== true ||
+    typeof mensagem !== 'string' ||
+    typeof dica !== 'string' ||
+    typeof tarefa !== 'string' ||
+    !dica.trim() ||
+    !tarefa.trim() ||
+    dica.length > 500 ||
+    tarefa.length > 250
+  )
+    return null;
+  const privateAdvice = { privateTip: redact(dica), task: redact(tarefa) };
+  if (coach.goal === 'profile') return { ...privateAdvice, text: '', source: 'Análise privada' };
+  if (coach.goal === 'rewrite') {
+    const values = (s: string) => s.match(/\d+(?:[,.]\d+)*(?:\s*%)?/g)?.join('|') || '';
+    if (values(mensagem) !== values(coach.draft)) return null;
+    if (/\?+$/.test(coach.draft.trim()) && !mensagem.trim().endsWith('?')) return null;
+  }
+  if (
+    indice === -1 &&
+    trecho === '' &&
+    mensagem.trim() &&
+    mensagem.length <= 600 &&
+    !/https?:|www\.|@|sk-|\d|R\$|\b(pix|senha|desconto|garantido|transferencia|boleto|grátis|parcelas)\b/i.test(
+      mensagem,
+    )
+  )
+    return { ...privateAdvice, text: mensagem.trim(), source: 'Conversa' };
+  const validated = validateReply(dataOut, refs);
+  return validated ? { ...validated, ...privateAdvice } : null;
 }
 
-export async function generate(
+export async function reserveSellerCall(
   projectId: string,
-  query: string,
-  kind: 'TEST' | 'AUTO' | 'SUGGEST',
-  eventId: string = randomUUID(),
+  version: number,
+  eventId: string,
   conversationId?: string,
-  history: string[] = [],
-  expectedVersion?: number,
+  provider: Provider = 'OpenAI',
 ) {
-  const stop = escalation(query);
-  if (stop) return { error: 'Encaminhe esta conversa para uma pessoa.' };
-  const policy = await prisma.sellerPolicy.findUnique({ where: { projectId } });
-  if (!policy || (kind === 'AUTO' && (!policy.enabled || policy.version !== expectedVersion)))
-    return { error: 'Automação indisponível.' };
-  const refs = await contextFor(projectId, query);
-  if (!refs.length) return { error: 'Sem informação suficiente na base ativa. Encaminhe para a equipe.' };
-  const reservation = await prisma.$transaction(async (tx) => {
+  return prisma.$transaction(async (tx) => {
     await projectLock(tx, projectId);
     const current = await tx.sellerPolicy.findUnique({ where: { projectId } });
-    if (!current || current.version !== policy.version) return;
+    if (!current || current.version !== version) return;
     const auth = await tx.wolfConfig.findUnique({ where: { projectId } });
-    if (!auth) return;
+    if (!auth || !Object.hasOwn(models, provider) || providerFor(auth.model) !== provider) return;
+    if (provider === 'Groq') {
+      if (
+        !process.env.NOFRONT_GROQ_API_KEY?.trim() ||
+        !eventId.startsWith('groq:') ||
+        current.dailyLimit > projectCap
+      )
+        return;
+      const grant = decryptWebhookHeaders(auth.credential);
+      if (!grant.consent || !grant.acceptedAt || grant.projectId !== projectId) return;
+      await projectLock(tx, 'shared-groq-budget');
+      const count = (gte: Date) =>
+        tx.sellerRun.count({ where: { eventId: { startsWith: 'groq:' }, createdAt: { gte } } });
+      if ((await count(dayStart())) >= 90 || (await count(new Date(Date.now() - 60000))) >= 8) return;
+    }
     if (
       (await tx.sellerRun.count({ where: { projectId, createdAt: { gte: dayStart() } } })) >=
-      policy.dailyLimit
+      current.dailyLimit
     )
       return;
     const rows = await tx.sellerRun.createMany({
@@ -208,10 +360,43 @@ export async function generate(
     });
     if (rows.count) return auth.credential;
   });
+}
+export async function generate(
+  projectId: string,
+  query: string,
+  kind: 'TEST' | 'AUTO' | 'SUGGEST',
+  eventId: string = randomUUID(),
+  conversationId?: string,
+  history: string[] = [],
+  expectedVersion?: number,
+  coach?: Coaching,
+  provider: Provider = 'OpenAI',
+) {
+  if (kind === 'AUTO') {
+    const auth = await prisma.wolfConfig.findUnique({ where: { projectId }, select: { model: true } });
+    provider = providerFor(auth?.model) ?? 'OpenAI';
+    if (provider === 'Groq') return { error: 'Apenas sugestões manuais.' };
+  }
+  if (provider === 'Groq') eventId = 'groq:' + eventId;
+  const stop = escalation(query);
+  if (stop) return { error: 'Encaminhe esta conversa para uma pessoa.' };
+  const policy = await prisma.sellerPolicy.findUnique({ where: { projectId } });
+  if (!policy || (kind === 'AUTO' && (!policy.enabled || policy.version !== expectedVersion)))
+    return { error: 'Automação indisponível.' };
+  const refs = await contextFor(
+    projectId,
+    coach ? [query, coach.draft, ...history.slice(-3).reverse()].join(' ') : query,
+  );
+  if (!refs.length && !coach)
+    return { error: 'Sem informação suficiente na base ativa. Encaminhe para a equipe.' };
+  const reservation = await reserveSellerCall(projectId, policy.version, eventId, conversationId, provider);
   if (!reservation)
     return { error: 'Confira a conexão da API e a cota diária. Nenhuma nova chamada realizada.' };
   try {
-    const response = await answerWithAI(decryptWebhookHeaders(reservation).key, query, refs, history);
+    const key =
+      provider === 'Groq' ? process.env.NOFRONT_GROQ_API_KEY?.trim() : decryptWebhookHeaders(reservation).key;
+    if (!key) throw Error('key');
+    const response = await answerWithAI(key, query, refs, history, coach, false, provider);
     const valid = await prisma.sellerPolicy.findFirst({ where: { projectId, version: policy.version } });
     if (!response || !valid) {
       await markRun(eventId, 'REVIEW');
@@ -227,11 +412,39 @@ export async function generate(
         data: { tested: true },
       });
     return { ...response, version: policy.version };
-  } catch {
+  } catch (e) {
     await markRun(eventId, 'FAILED');
-    return { error: 'A OpenAI não confirmou a resposta. Confira credenciais, saldo e conexão.' };
+    return {
+      error:
+        e instanceof Error && e.message === 'quota'
+          ? 'Limite do provedor atingido. Tente mais tarde.'
+          : provider + ' não confirmou a resposta. Confira a integração.',
+    };
   }
 }
 export async function markRun(eventId: string, status: string) {
   await prisma.sellerRun.updateMany({ where: { eventId }, data: { status } });
+}
+
+export function localSeller(projectId: string, userId: string) {
+  return (
+    !!projectId &&
+    !!userId &&
+    process.env.SELLER_LOCAL_PROJECT === projectId &&
+    process.env.SELLER_LOCAL_USER === userId
+  );
+}
+let running = false;
+export async function localReply(projectId: string, query: string, history: string[], coach: Coaching) {
+  if (running) return { error: 'A IA local está em uso. Tente novamente em instantes.' };
+  running = true;
+  try {
+    const refs = await contextFor(projectId, [query, coach.draft, ...history.slice(-3).reverse()].join(' '));
+    const r = await answerWithAI('', query, refs, history, coach, true);
+    return r || { error: 'A IA local não pôde confirmar a resposta. Revise a pergunta ou consulte a base.' };
+  } catch {
+    return { error: 'A IA local está indisponível. Selecione a ação novamente para usar o guia.' };
+  } finally {
+    running = false;
+  }
 }
