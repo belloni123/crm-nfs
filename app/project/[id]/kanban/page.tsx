@@ -23,7 +23,7 @@ export default async function ProjectKanbanPage({ params }: Props) {
 
   // 2. Busca dados necessários no servidor
   const pipelines = await getPipelines(projectId);
-  const leads = await getLeads(projectId);
+  const leads = await getLeads(projectId, { status: 'OPEN' });
   const tags = await getTags(projectId);
   const origins = await getOrigins(projectId);
   const lostStatuses = await getLostStatuses(projectId);

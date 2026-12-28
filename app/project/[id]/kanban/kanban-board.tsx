@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { CustomFieldInput } from '@/components/custom-field-input';
+import Link from 'next/link';
+import { stageOutcome } from '@/lib/opportunity';
 import { useRouter } from 'next/navigation';
 import { startWhatsAppConversation } from '@/app/actions/whatsapp';
 import { 
@@ -134,9 +136,11 @@ export function KanbanBoard({
   // Flattened board items computed for the active pipeline
   const boardItems = React.useMemo(() => {
     if (!activePipeline) return [];
+    // A movimentação otimista muda stageId antes de atualizar a relação stage.
+    const openStages = new Set(activePipeline.stages.filter(s => stageOutcome(s.name) === 'OPEN').map(s => s.id));
     return leads.map(lead => {
       const entry = lead.pipelineEntries?.find(e => e.pipelineId === activePipeline.id);
-      if (!entry || entry.status !== 'ACTIVE') return null;
+      if (!entry || entry.status !== 'ACTIVE' || !openStages.has(entry.stageId)) return null;
       return {
         ...lead,
         stageId: entry.stageId,
@@ -145,7 +149,7 @@ export function KanbanBoard({
         lostStatusId: entry.lostStatusId,
         lostStatus: entry.lostStatus
       };
-    }).filter(Boolean) as any[];
+    }).filter(item => item !== null);
   }, [leads, activePipeline]);
 
   // Modais de Criação e Detalhes
@@ -256,6 +260,19 @@ export function KanbanBoard({
     setDragOverStageId(null);
   };
 
+  // Um erro de gravação não deve desfazer os outros movimentos da sessão.
+  const restoreEntry = (lead: Lead | undefined, pipelineId: string, targetStageId: string) => {
+    const previous = lead?.pipelineEntries.find(e => e.pipelineId === pipelineId);
+    if (!previous) return;
+    setLeads(current => current.map(item => item.id !== lead?.id ? item : {
+      ...item,
+      pipelineEntries: item.pipelineEntries.map(entry =>
+        entry.pipelineId === pipelineId && entry.stageId === targetStageId ? previous : entry
+      )
+    }));
+    alert('Não foi possível confirmar a mudança. Atualize o quadro e confira a etapa antes de tentar novamente.');
+  };
+
   const handleDrop = async (e: React.DragEvent, targetStageId: string) => {
     e.preventDefault();
     setDragOverStageId(null);
@@ -268,7 +285,7 @@ export function KanbanBoard({
     const targetStage = activeStages.find(s => s.id === targetStageId);
     
     // Se soltou no estágio de perda, exibe modal de registrar motivo de perda
-    if (targetStage && (targetStage.name.toLowerCase().includes('perdido') || targetStage.name.toLowerCase().includes('lost'))) {
+    if (targetStage && /perdido|lost/i.test(targetStage.name)) {
       setSelectedLossReasonId(lostStatuses[0]?.id || '');
       setLossConfirm({ leadId, targetStageId });
       return;
@@ -276,7 +293,7 @@ export function KanbanBoard({
 
     // Caso contrário, move normalmente
     // Otimista
-    setLeads(leads.map(l => {
+    setLeads(current => current.map(l => {
       if (l.id === leadId) {
         const updatedEntries = l.pipelineEntries.map(entry =>
           entry.pipelineId === activePipeline.id ? { ...entry, stageId: targetStageId } : entry
@@ -289,8 +306,7 @@ export function KanbanBoard({
       await moveLead(projectId, leadId, activePipeline.id, targetStageId);
     } catch (err) {
       console.error(err);
-      // Reverte em caso de erro
-      setLeads(initialLeads);
+      restoreEntry(leadObj, activePipeline.id, targetStageId);
     }
   };
 
@@ -303,7 +319,7 @@ export function KanbanBoard({
 
     try {
       // Atualiza localmente mudando o status da participação no pipeline ativo para LOST
-      setLeads(leads.map(l => {
+      setLeads(current => current.map(l => {
         if (l.id === leadId) {
           const updatedEntries = l.pipelineEntries.map(e =>
             e.pipelineId === activePipeline.id ? { ...e, status: 'LOST', stageId: targetStageId, lostStatusId: selectedLossReasonId } : e
@@ -321,7 +337,7 @@ export function KanbanBoard({
       });
     } catch (err) {
       console.error(err);
-      setLeads(initialLeads);
+      restoreEntry(leads.find(l => l.id === leadId), activePipeline.id, targetStageId);
     }
   };
 
@@ -601,8 +617,8 @@ export function KanbanBoard({
             <TrendingDown className="h-5 w-5 text-accent rotate-180" />
             Funil Comercial
           </h1>
-          <p className="text-[10px] text-text-secondary mt-0.5">
-            Arraste os leads entre os estágios para atualizar o funil de vendas.
+          <p className="text-xs text-text-secondary mt-0.5">
+            Arraste os cartões entre as etapas. Vendas e perdas saem do quadro e ficam em Leads.
           </p>
         </div>
         
@@ -636,6 +652,7 @@ export function KanbanBoard({
         <div className="flex gap-4 items-start h-full pb-4">
           
           {activeStages.map((stage) => {
+            const outcome = stageOutcome(stage.name);
             const stageLeads = boardItems.filter(l => l.stageId === stage.id);
             const totalValue = stageLeads.reduce((sum, l) => sum + l.value, 0);
             const isOver = dragOverStageId === stage.id;
@@ -733,14 +750,23 @@ export function KanbanBoard({
                   ))}
                 </div>
 
-                {/* Botão de adicionar no final da coluna */}
-                <button
-                  onClick={() => handleOpenAddModal(stage.id)}
-                  className="mx-3.5 my-3 py-1.5 border border-dashed border-border-subtle hover:border-accent hover:bg-accent-glow text-[11px] font-bold text-text-secondary hover:text-accent rounded-lg flex items-center justify-center gap-1 cursor-pointer transition-all duration-150"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Adicionar Lead
-                </button>
+                {outcome === 'OPEN' ? (
+                  <button
+                    onClick={() => handleOpenAddModal(stage.id)}
+                    className="mx-3.5 my-3 py-1.5 border border-dashed border-border-subtle hover:border-accent hover:bg-accent-glow text-[11px] font-bold text-text-secondary hover:text-accent rounded-lg flex items-center justify-center gap-1 cursor-pointer transition-all duration-150"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Adicionar Lead
+                  </button>
+                ) : (
+                  <Link
+                    href={`/project/${projectId}/leads?status=${outcome}`}
+                    className="mx-3.5 my-3 py-2 text-xs font-semibold text-accent-light hover:underline flex items-center justify-center gap-1"
+                  >
+                    {outcome === 'WON' ? 'Ver vendas do projeto' : 'Ver perdas do projeto'}
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                )}
               </div>
             );
           })}

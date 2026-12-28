@@ -1,5 +1,6 @@
 import React from 'react';
 import { requireProjectAccess } from '@/lib/security';
+import { projectOpportunityFilters } from '@/lib/opportunity-query';
 import { prisma } from '@/lib/prisma';
 import { 
   TrendingUp, 
@@ -26,20 +27,19 @@ export default async function ProjectDashboardPage({ params }: Props) {
   await requireProjectAccess(projectId);
 
   // 2. Busca dados de estatísticas básicas
+  const { OPEN, WON, LOST } = await projectOpportunityFilters(projectId);
   const activeLeadsCount = await prisma.lead.count({
     where: {
       projectId,
       pipelineEntries: {
-        some: {
-          status: 'ACTIVE'
-        }
+        some: OPEN
       }
     },
   });
 
   const valueSumResult = await prisma.pipelineEntry.aggregate({
     where: {
-      status: 'ACTIVE',
+      ...OPEN,
       pipeline: {
         projectId: projectId
       }
@@ -58,9 +58,9 @@ export default async function ProjectDashboardPage({ params }: Props) {
       projectId, 
       pipelineEntries: {
         some: {
-          stage: {
-            name: { in: ['Fechado (Ganho)', 'Fechado'] }
-          }
+          // A conversão histórica inclui vendas arquivadas.
+          stageId: WON.stageId,
+          status: { not: 'LOST' }
         }
       }
     },
@@ -83,7 +83,7 @@ export default async function ProjectDashboardPage({ params }: Props) {
         orderBy: { order: 'asc' },
         include: {
           pipelineEntries: {
-            where: { status: 'ACTIVE' },
+            where: OPEN,
             select: { value: true }
           }
         }
@@ -110,9 +110,7 @@ export default async function ProjectDashboardPage({ params }: Props) {
       leads: {
         where: {
           pipelineEntries: {
-            some: {
-              status: 'ACTIVE'
-            }
+            some: OPEN
           }
         }
       }
@@ -125,9 +123,7 @@ export default async function ProjectDashboardPage({ params }: Props) {
       projectId,
       originId: null,
       pipelineEntries: {
-        some: {
-          status: 'ACTIVE'
-        }
+        some: OPEN
       }
     }
   });
@@ -151,14 +147,14 @@ export default async function ProjectDashboardPage({ params }: Props) {
     where: { projectId },
     include: {
       pipelineEntries: {
-        where: { status: 'LOST' }
+        where: LOST
       }
     }
   });
 
   const lostWithoutReasonCount = await prisma.pipelineEntry.count({
     where: {
-      status: 'LOST',
+      ...LOST,
       lostStatusId: null,
       pipeline: {
         projectId: projectId
@@ -230,7 +226,7 @@ export default async function ProjectDashboardPage({ params }: Props) {
               <DollarSign className="h-4 w-4" />
             </div>
           </div>
-          <p className="text-[10px] text-text-secondary mt-3">Valor total ponderado estimado</p>
+          <p className="text-[10px] text-text-secondary mt-3">Soma das oportunidades em aberto</p>
         </div>
 
         {/* Card 3: Taxa de Conversão */}
@@ -244,7 +240,7 @@ export default async function ProjectDashboardPage({ params }: Props) {
               <Target className="h-4 w-4" />
             </div>
           </div>
-          <p className="text-[10px] text-text-secondary mt-3">De leads geradas para fechadas</p>
+          <p className="text-[10px] text-text-secondary mt-3">{wonLeadsCount} de {totalLeadsHistorical} leads com venda</p>
         </div>
 
         {/* Card 4: Tarefas Pendentes */}
@@ -327,7 +323,7 @@ export default async function ProjectDashboardPage({ params }: Props) {
           <div>
             <h4 className="text-sm font-bold font-display text-white uppercase tracking-wider mb-5 flex items-center gap-2">
               <Compass className="h-4 w-4 text-accent" />
-              Origem dos Leads
+              Origem dos Leads Ativos
             </h4>
             <div className="space-y-3">
               {originBreakdown.length === 0 ? (

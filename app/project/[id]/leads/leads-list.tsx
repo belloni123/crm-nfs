@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { opportunityStatus, stageOutcome } from '@/lib/opportunity';
 import { CustomFieldInput } from '@/components/custom-field-input';
 import { 
   getLeads, 
@@ -122,6 +123,7 @@ interface CustomField {
 interface LeadsListProps {
   projectId: string;
   initialLeads: Lead[];
+  initialStatus: string;
   tags: Tag[];
   origins: Origin[];
   lostStatuses: LostStatus[];
@@ -129,14 +131,14 @@ interface LeadsListProps {
   members: Member[];
 }
 
-export function LeadsList({ projectId, initialLeads, tags, origins, lostStatuses, pipelines, members }: LeadsListProps) {
+export function LeadsList({ projectId, initialLeads, initialStatus, tags, origins, lostStatuses, pipelines, members }: LeadsListProps) {
   const [leads, setLeads] = useState<Lead[]>(initialLeads);
   
   // Filtros
   const [search, setSearch] = useState('');
   const [selectedTagId, setSelectedTagId] = useState('');
   const [selectedPriority, setSelectedPriority] = useState('');
-  const [selectedStatus, setSelectedStatus] = useState('ACTIVE'); // ACTIVE, LOST, ARCHIVED
+  const [selectedStatus, setSelectedStatus] = useState(initialStatus);
   const [selectedOriginId, setSelectedOriginId] = useState('');
 
   // Detalhes do Lead
@@ -195,7 +197,9 @@ export function LeadsList({ projectId, initialLeads, tags, origins, lostStatuses
   const [isAddingEntry, setIsAddingEntry] = useState(false);
 
   // Atualiza leads filtrando do banco
+  const lastQuery = React.useRef(0);
   const fetchFilteredLeads = async () => {
+    const query = ++lastQuery.current;
     try {
       const filtered = await getLeads(projectId, {
         search: search || undefined,
@@ -204,7 +208,10 @@ export function LeadsList({ projectId, initialLeads, tags, origins, lostStatuses
         status: selectedStatus || undefined,
         originId: selectedOriginId || undefined
       });
-      setLeads(filtered as any);
+      if (query !== lastQuery.current) return;
+      setLeads(filtered as Lead[]);
+      const visibleIds = new Set(filtered.map(lead => lead.id));
+      setSelectedLeadIds(ids => ids.filter(id => visibleIds.has(id)));
     } catch (err) {
       console.error(err);
     }
@@ -772,11 +779,16 @@ export function LeadsList({ projectId, initialLeads, tags, origins, lostStatuses
 
         {/* Filtrar por Status */}
         <select
+          aria-label="Status da oportunidade"
           value={selectedStatus}
-          onChange={(e) => setSelectedStatus(e.target.value)}
+          onChange={(e) => {
+            setSelectedLeadIds([]);
+            setSelectedStatus(e.target.value);
+          }}
           className="bg-bg-base border border-border-subtle rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-accent"
         >
-          <option value="ACTIVE">Status: Ativo</option>
+          <option value="OPEN">Status: Ativo</option>
+          <option value="WON">Status: Fechado</option>
           <option value="LOST">Status: Perdido</option>
           <option value="ARCHIVED">Status: Arquivado</option>
         </select>
@@ -952,7 +964,7 @@ export function LeadsList({ projectId, initialLeads, tags, origins, lostStatuses
                 <div>
                   <h2 className="text-md font-bold font-display text-white">{leadDetail.name}</h2>
                   <p className="text-[10px] text-text-secondary">
-                    Criado em {new Date(leadDetail.createdAt).toLocaleString('pt-BR')} • Funis Ativos: <span className="text-white font-semibold">{leadDetail.pipelineEntries?.map((e: any) => e.pipeline.name).join(', ') || 'Nenhum'}</span>
+                    Criado em {new Date(leadDetail.createdAt).toLocaleString('pt-BR')} • Funis: <span className="text-white font-semibold">{leadDetail.pipelineEntries?.map((e: any) => e.pipeline.name).join(', ') || 'Nenhum'}</span>
                   </p>
                 </div>
               </div>
@@ -1162,6 +1174,9 @@ export function LeadsList({ projectId, initialLeads, tags, origins, lostStatuses
                       leadDetail.pipelineEntries.map((entry: any) => {
                         const pipelineObj = pipelines.find(p => p.id === entry.pipelineId);
                         const stagesList = pipelineObj?.stages || [];
+                        const outcome = stageOutcome(entry.stage.name);
+                        const status = opportunityStatus(entry.status, entry.stage.name);
+                        const stageLabel = outcome === 'WON' ? 'Fechado' : outcome === 'LOST' ? 'Perdido' : 'Ativo';
                         
                         return (
                           <div key={entry.id} className="bg-glass-2 border border-border-subtle p-3 rounded-lg space-y-3">
@@ -1170,13 +1185,13 @@ export function LeadsList({ projectId, initialLeads, tags, origins, lostStatuses
                                 {entry.pipeline.name}
                               </span>
                               <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold ${
-                                entry.status === 'ACTIVE'
+                                status === 'OPEN' || status === 'WON'
                                   ? 'bg-accent/15 text-accent border border-accent/20'
-                                  : entry.status === 'LOST'
+                                  : status === 'LOST'
                                     ? 'bg-danger/10 text-danger border border-danger/20'
                                     : 'bg-glass-3 text-text-secondary border border-border-subtle'
                               }`}>
-                                {entry.status}
+                                {status === 'ARCHIVED' ? 'Arquivado' : status === 'LOST' ? 'Perdido' : stageLabel}
                               </span>
                             </div>
 
@@ -1202,6 +1217,10 @@ export function LeadsList({ projectId, initialLeads, tags, origins, lostStatuses
                                   ))}
                                 </select>
                               </div>
+
+                              {status === 'WON' && (
+                                <p className="text-xs text-text-secondary">Para reabrir a venda, escolha uma etapa em aberto.</p>
+                              )}
 
                               {/* Value Input */}
                               <div className="flex flex-col gap-1">
@@ -1243,14 +1262,18 @@ export function LeadsList({ projectId, initialLeads, tags, origins, lostStatuses
                                   }}
                                   className="bg-bg-base border border-border-subtle rounded px-2 py-1 text-[11px] text-white outline-none w-full"
                                 >
-                                  <option value="ACTIVE">Ativo</option>
-                                  <option value="LOST">Perdido</option>
+                                  {(outcome !== 'LOST' || entry.status === 'ACTIVE') && (
+                                    <option value="ACTIVE">{stageLabel}</option>
+                                  )}
+                                  {(outcome !== 'LOST' || entry.status !== 'ACTIVE') && (
+                                    <option value="LOST">Perdido</option>
+                                  )}
                                   <option value="ARCHIVED">Arquivado</option>
                                 </select>
                               </div>
 
                               {/* Lost Reason select (if LOST) */}
-                              {entry.status === 'LOST' && (
+                              {status === 'LOST' && (
                                 <div className="flex flex-col gap-1">
                                   <label className="text-[9px] font-bold text-text-secondary uppercase">Motivo da Perda</label>
                                   <select
@@ -1260,7 +1283,7 @@ export function LeadsList({ projectId, initialLeads, tags, origins, lostStatuses
                                         entry.pipelineId,
                                         entry.stageId,
                                         entry.value,
-                                        entry.status,
+                                        'LOST',
                                         e.target.value || null
                                       );
                                     }}

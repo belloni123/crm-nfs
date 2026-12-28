@@ -1,5 +1,8 @@
 'use server';
 
+import { projectOpportunityFilters } from '@/lib/opportunity-query';
+import { opportunityStatus } from '@/lib/opportunity';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { requireProjectAccess } from '@/lib/security';
 import { revalidatePath as nextRevalidatePath } from 'next/cache';
@@ -618,22 +621,17 @@ export async function updateLeadCustomFieldValues(
 // LEADS (OPORTUNIDADES)
 // ==========================================
 
-export async function getLeads(
-  projectId: string,
-  filters?: { search?: string; tagId?: string; priority?: string; status?: string; originId?: string; pipelineId?: string }
-) {
-  await requireProjectAccess(projectId);
+type LeadFilters = { search?: string; tagId?: string; priority?: string; status?: string; originId?: string; pipelineId?: string };
 
-  const where: any = { projectId };
-
-  const statusFilter = filters?.status || 'ACTIVE';
-  where.pipelineEntries = {
-    some: { status: statusFilter }
+// ACTIVE sem recorte comercial mantém os contatos de tarefas e do Inbox.
+async function leadQuery(projectId: string, filters?: LeadFilters) {
+  const status = filters?.status || 'ACTIVE';
+  const commercial = status === 'OPEN' || status === 'WON' || status === 'LOST';
+  const entry: Prisma.PipelineEntryWhereInput = {
+    ...(commercial ? (await projectOpportunityFilters(projectId))[status] : { status }),
+    pipelineId: filters?.pipelineId,
   };
-
-  if (filters?.pipelineId) {
-    where.pipelineEntries.some.pipelineId = filters.pipelineId;
-  }
+  const where: Prisma.LeadWhereInput = { projectId, pipelineEntries: { some: entry } };
 
   if (filters?.priority) {
     where.priority = filters.priority;
@@ -658,6 +656,17 @@ export async function getLeads(
     ];
   }
 
+  return { where, entry };
+}
+
+export async function getLeads(
+  projectId: string,
+  filters?: LeadFilters
+) {
+  await requireProjectAccess(projectId);
+
+  const { where, entry } = await leadQuery(projectId, filters);
+
   return prisma.lead.findMany({
     where,
     orderBy: { createdAt: 'desc' },
@@ -668,6 +677,7 @@ export async function getLeads(
         select: { id: true, name: true, email: true }
       },
       pipelineEntries: {
+        where: !filters?.status || filters.status === 'ACTIVE' ? undefined : entry,
         include: {
           pipeline: true,
           stage: true,
@@ -1645,43 +1655,11 @@ export async function getWebhookLogs(projectId: string) {
 
 export async function exportLeadsToCSVAction(
   projectId: string,
-  filters?: { search?: string; tagId?: string; priority?: string; status?: string; originId?: string; pipelineId?: string }
+  filters?: LeadFilters
 ) {
   await requireProjectAccess(projectId);
 
-  const where: any = { projectId };
-
-  const statusFilter = filters?.status || 'ACTIVE';
-  where.pipelineEntries = {
-    some: { status: statusFilter }
-  };
-
-  if (filters?.pipelineId) {
-    where.pipelineEntries.some.pipelineId = filters.pipelineId;
-  }
-
-  if (filters?.priority) {
-    where.priority = filters.priority;
-  }
-
-  if (filters?.originId) {
-    where.originId = filters.originId;
-  }
-
-  if (filters?.tagId) {
-    where.tags = {
-      some: { id: filters.tagId },
-    };
-  }
-
-  if (filters?.search) {
-    where.OR = [
-      { name: { contains: filters.search } },
-      { email: { contains: filters.search } },
-      { phone: { contains: filters.search } },
-      { company: { contains: filters.search } },
-    ];
-  }
+  const { where, entry } = await leadQuery(projectId, filters);
 
   const leads = await prisma.lead.findMany({
     where,
@@ -1691,7 +1669,7 @@ export async function exportLeadsToCSVAction(
       tags: true,
       assignedUser: true,
       pipelineEntries: {
-        where: filters?.pipelineId ? { pipelineId: filters.pipelineId } : undefined,
+        where: entry,
         include: {
           pipeline: true,
           stage: true
@@ -1741,7 +1719,10 @@ export async function exportLeadsToCSVAction(
 
   leads.forEach((lead) => {
     const funnelsText = lead.pipelineEntries
-      .map(entry => `${entry.pipeline.name}: ${entry.stage.name} (${entry.status})`)
+      .map(entry => {
+        const status = opportunityStatus(entry.status, entry.stage.name);
+        return `${entry.pipeline.name}: ${entry.stage.name} (${status === 'OPEN' ? 'ACTIVE' : status})`;
+      })
       .join(' | ');
 
     const totalValue = lead.pipelineEntries.reduce((sum, entry) => sum + entry.value, 0);
