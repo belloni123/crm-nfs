@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { requireProjectAccess } from '@/lib/security';
 import { deliverStored } from '@/lib/deliver-whatsapp';
 import { connectionReady, evolution } from '@/lib/channel';
+import { mediaType, voiceNote } from '@/lib/wa-media';
 import { randomUUID, createHash } from 'node:crypto';
 
 const fields = { id: true, name: true, instanceName: true, status: true, type: true };
@@ -127,7 +128,7 @@ export async function getWhatsAppConversations(projectId: string) {
       lead: { select: person },
       messages: {
         where: { status: { not: 'ECHO_LINKED' } },
-        select: { id: true, content: true, direction: true, status: true },
+        select: { id: true, content: true, messageType: true, direction: true, status: true },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 1,
       },
@@ -156,7 +157,13 @@ export async function getWhatsAppMessages(projectId: string, conversationId: str
     select: { remoteId: true },
   });
   const verified = new Set(receipts.map((x) => x.remoteId));
-  return rows.reverse().map((m) => ({ ...m, confirmed: !!m.remoteId && verified.has(m.remoteId) }));
+  return rows.reverse().map((m) => ({
+    ...m,
+    mediaUrl: ['IMAGE', 'AUDIO'].includes(m.messageType)
+      ? '/api/whatsapp/media?' + new URLSearchParams({ project: projectId, message: m.id })
+      : m.mediaUrl,
+    confirmed: !!m.remoteId && verified.has(m.remoteId),
+  }));
 }
 export async function sendWhatsAppMessage(
   projectId: string,
@@ -164,6 +171,8 @@ export async function sendWhatsAppMessage(
   content: string,
   nonce: string,
   media?: string,
+  recorded = false,
+  caption = '',
 ) {
   const { user } = await requireProjectAccess(projectId);
   const chat = await prisma.conversation.findFirst({
@@ -174,10 +183,25 @@ export async function sendWhatsAppMessage(
   if (!chat.remoteJid || !/^\d{8,15}@s\.whatsapp\.net$/.test(chat.remoteJid)) return 'UNVERIFIED';
   if (!content.trim() || content.length > 4096 || !/^[-a-f0-9]{36}$/i.test(nonce)) return 'INVALID';
   const match = media?.match(
-    /^data:(image\/(?:jpeg|png|webp)|audio\/(?:mpeg|wav|ogg|mp4)|application\/pdf);base64,([a-zA-Z0-9+/=]+)$/,
+    /^data:(image\/(?:jpeg|png|webp)|audio\/(?:mpeg|wav|ogg|mp4|webm)|application\/pdf);base64,([a-zA-Z0-9+/=]+)$/,
   );
   if (media && (!match || match[2].length > 6990508)) return 'INVALID';
-  const mime = match?.[1];
+  let mime = match?.[1],
+    base64 = match?.[2];
+  if (caption.length > 1024 || (recorded && !base64)) return 'INVALID';
+  if (base64) {
+    const bytes = Buffer.from(base64, 'base64');
+    if (bytes.length > 5242880 || mediaType(bytes) !== mime) return 'INVALID';
+    if (recorded) {
+      try {
+        base64 = (await voiceNote(bytes)).toString('base64');
+      } catch {
+        return 'INVALID';
+      }
+      mime = 'audio/ogg';
+      media = 'data:audio/ogg;base64,' + base64;
+    }
+  }
   const kind = mime?.startsWith('image') ? 'image' : mime?.startsWith('audio') ? 'audio' : 'document';
   const id = createHash('sha256')
     .update(JSON.stringify([projectId, user.id, conversationId, nonce]))
@@ -189,7 +213,7 @@ export async function sendWhatsAppMessage(
         {
           id,
           conversationId,
-          content,
+          content: kind === 'image' ? caption.trim() || '[IMAGE]' : content,
           status: 'SENDING',
           messageType: media ? kind.toUpperCase() : 'TEXT',
           direction: 'OUTBOUND',
@@ -202,9 +226,18 @@ export async function sendWhatsAppMessage(
   if (!stored.count) return (await prisma.message.findUnique({ where: { id } }))?.status || 'UNKNOWN';
   const number = chat.remoteJid.split('@')[0];
   const payload = match
-    ? { number, mediatype: kind, mimetype: mime, media: match[2], fileName: content }
+    ? recorded
+      ? { number, audio: base64, encoding: false }
+      : {
+          number,
+          mediatype: kind,
+          mimetype: mime,
+          media: base64,
+          fileName: content,
+          ...(kind === 'image' ? { caption: caption.trim() } : {}),
+        }
     : { number, text: content };
-  return deliverStored(id, conversationId, chat, payload, !!media);
+  return deliverStored(id, conversationId, chat, payload, recorded ? 'voice' : !!media);
 }
 export async function associateLeadToConversation(
   projectId: string,

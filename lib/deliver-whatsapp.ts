@@ -5,12 +5,15 @@ export async function deliverStored(
   conversationId: string,
   chat: { instanceId: string; instance: { instanceName: string } },
   payload: object,
-  media = false,
+  media: boolean | 'voice' = false,
 ) {
   let status = 'UNKNOWN';
   try {
     const res = await evolution(
-      '/message/' + (media ? 'sendMedia' : 'sendText') + '/' + encodeURIComponent(chat.instance.instanceName),
+      '/message/' +
+        (media === 'voice' ? 'sendWhatsAppAudio' : media ? 'sendMedia' : 'sendText') +
+        '/' +
+        encodeURIComponent(chat.instance.instanceName),
       payload,
     );
     const remoteId = res.data?.key?.id;
@@ -18,6 +21,13 @@ export async function deliverStored(
       return await prisma.$transaction(async (tx) => {
         await lockEvent(tx, chat.instanceId, remoteId);
         const result = await reconcile(tx, chat.instanceId, remoteId, 'ACCEPTED');
+        if (media && result.message && result.message.conversationId === conversationId) {
+          const stored = await tx.message.findUniqueOrThrow({
+            where: { id },
+            select: { mediaUrl: true, messageType: true, content: true },
+          });
+          await tx.message.update({ where: { id: result.message.id }, data: stored });
+        }
         // A mensagem do aparelho pode chegar antes da confirmação REST.
         await tx.message.update({
           where: { id },

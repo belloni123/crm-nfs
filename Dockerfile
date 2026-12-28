@@ -3,7 +3,7 @@ FROM node:20-slim
 WORKDIR /app
 
 # Instala openssl e ferramentas essenciais para compilação
-RUN apt-get update -y && apt-get install -y openssl python3 poppler-utils ca-certificates make g++ && rm -rf /var/lib/apt/lists/*
+RUN apt-get update -y && apt-get install -y openssl python3 ffmpeg poppler-utils ca-certificates make g++ && rm -rf /var/lib/apt/lists/*
 
 # Copia arquivos de definição de dependências
 COPY package.json package-lock.json* ./

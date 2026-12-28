@@ -9,7 +9,9 @@ import {
   Sparkles,
   Paperclip,
   LockKeyhole,
-  MessageSquare,
+  Check,
+  CheckCheck,
+  ImagePlus,
   ChevronLeft,
   PanelRight,
   Settings,
@@ -28,6 +30,8 @@ import {
 import { createLead } from '@/app/actions/crm';
 import { suggest, confirmAction } from '@/app/actions/wolf';
 import { pauseSeller } from '@/app/actions/seller';
+import { WhatsAppIcon } from '@/components/whatsapp-icon';
+import { TalkMedia, VoiceRecorder, attachment, type Attachment } from './media';
 import { PersonalAI } from './personal-ai';
 import { opportunityStatus, stageOutcome } from '@/lib/opportunity';
 type Chat = Awaited<ReturnType<typeof getWhatsAppConversations>>[number];
@@ -69,7 +73,7 @@ const states: Record<string, string> = {
   FAILED: 'Falhou',
   ECHO_LINKED: 'Aceita pela Evolution',
 };
-type Draft = { text: string; file?: { name: string; data: string }; nonce?: string; uncertain?: boolean };
+type Draft = { text: string; file?: Attachment; nonce?: string; uncertain?: boolean };
 export function InboxPanel(props: Props) {
   const { initial, projectId, channels, admin, ready } = props;
   const [rows, setRows] = useState(initial),
@@ -112,7 +116,10 @@ export function InboxPanel(props: Props) {
       <aside className="queue">
         <div className="tools">
           <div className="bar spread">
-            <h1>WhatsApp</h1>
+            <h1>
+              <WhatsAppIcon size={26} />
+              WhatsApp
+            </h1>
             {admin && (
               <Link
                 aria-label="Configurar WhatsApp e Meu Vendedor"
@@ -165,7 +172,11 @@ export function InboxPanel(props: Props) {
                 <span className="excerpt">
                   {drafts[c.id]?.text
                     ? 'Rascunho · ' + drafts[c.id].text
-                    : c.messages[0]?.content || 'Sem mensagens'}
+                    : c.messages[0]?.messageType === 'AUDIO'
+                      ? '🎙 Áudio'
+                      : c.messages[0]?.messageType === 'IMAGE'
+                        ? 'Imagem'
+                        : c.messages[0]?.content || 'Sem mensagens'}
                 </span>
                 <small>
                   {c.sellerOptOut
@@ -193,7 +204,7 @@ export function InboxPanel(props: Props) {
         />
       ) : (
         <div className="empty">
-          <MessageSquare size={32} />
+          <WhatsAppIcon size={32} />
           <h2>{rows.length ? 'Selecione uma conversa' : 'Conecte seu primeiro número'}</h2>
           <p>Abra o atendimento para consultar o lead e pedir uma sugestão ao Meu Vendedor.</p>
           {admin && <Link href={'/project/' + projectId + '/settings?tab=whatsapp'}>Gerenciar conexões</Link>}
@@ -295,8 +306,21 @@ function Thread({
     save({ ...draft, text: current.advice.message, nonce: undefined });
     input.current?.focus();
   }
+  const image = draft.file?.data.startsWith('data:image/');
+  function attach(file?: File) {
+    if (!file) return;
+    if (!file.size || file.size > 5242880) return setError('O arquivo deve ter conteúdo e até 5 MB.');
+    run(async () => {
+      try {
+        save({ ...draft, file: await attachment(file, file.name), nonce: undefined });
+      } catch {
+        setError('Não foi possível abrir o anexo.');
+      }
+    });
+  }
   function send() {
     if (!canSend || busy || (!draft.text.trim() && !draft.file)) return;
+    if (image && draft.text.length > 1024) return setError('Reduza a legenda para até 1.024 caracteres.');
     if (
       draft.uncertain &&
       !confirm(
@@ -313,9 +337,11 @@ function Thread({
         draft.file?.name || draft.text,
         key,
         draft.file?.data,
+        draft.file?.voice,
+        image ? draft.text : '',
       );
       if (['ACCEPTED', 'READ', 'DELIVERED', 'ECHO_LINKED'].includes(status)) {
-        save({ text: draft.file ? draft.text : '' });
+        save({ text: draft.file && !image ? draft.text : '' });
         setProposal(null);
       } else {
         const uncertain = ['UNKNOWN', 'SENDING'].includes(status);
@@ -406,34 +432,52 @@ function Thread({
           {messages.map((m, i) => {
             const mine = m.direction === 'OUTBOUND',
               date = new Date(m.createdAt).toLocaleDateString('pt-BR');
-            const src =
-              m.mediaUrl && /^(https:\/\/|data:(image|audio)\/|data:application\/pdf;)/.test(m.mediaUrl)
-                ? m.mediaUrl
-                : '';
+            const src = m.mediaUrl || '';
+            const media = ['AUDIO', 'IMAGE'].includes(m.messageType);
+            const receipt = mine
+              ? !m.confirmed && ['SENT', 'READ', 'DELIVERED'].includes(m.status)
+                ? 'Registro anterior'
+                : states[m.status] || 'Sem confirmação'
+              : '';
+            const today = new Date(),
+              yesterday = new Date();
+            yesterday.setDate(today.getDate() - 1);
             return (
               <div key={m.id}>
                 {(!i || new Date(messages[i - 1].createdAt).toLocaleDateString('pt-BR') !== date) && (
-                  <div className="day">{date}</div>
+                  <div className="day">
+                    {date === today.toLocaleDateString('pt-BR')
+                      ? 'Hoje'
+                      : date === yesterday.toLocaleDateString('pt-BR')
+                        ? 'Ontem'
+                        : date}
+                  </div>
                 )}
                 <div className={'bubble' + (mine ? ' mine' : '')}>
-                  {src && m.messageType === 'IMAGE' && (
-                    <img loading="lazy" referrerPolicy="no-referrer" alt="Imagem da conversa" src={src} />
-                  )}
-                  {src && m.messageType === 'AUDIO' && <audio controls preload="none" src={src} />}
-                  {src && (
+                  {src && media && <TalkMedia src={src} image={m.messageType === 'IMAGE'} />}
+                  {!media && /^(https:\/\/|data:application\/pdf;)/.test(src) && (
                     <a href={src} target="_blank" rel="noreferrer" download>
                       Ver anexo
                     </a>
                   )}
                   {mine && m.id.startsWith('seller-') && <small>Meu Vendedor · Automático</small>}
-                  <p>{m.content}</p>
-                  <small>
-                    {mine
-                      ? (!m.confirmed && ['SENT', 'READ', 'DELIVERED'].includes(m.status)
-                          ? 'Registro anterior'
-                          : states[m.status] || 'Sem confirmação') + ' · '
-                      : ''}
-                    {time(m.createdAt)}
+                  {(!media || (!/^\[(IMAGE|AUDIO)\]$/i.test(m.content) && m.messageType !== 'AUDIO')) && (
+                    <p>{m.content}</p>
+                  )}
+                  <small className="stamp" title={receipt}>
+                    {time(m.createdAt)}{' '}
+                    {mine &&
+                      (receipt === 'Lida' || receipt === 'Entregue' ? (
+                        <CheckCheck
+                          size={16}
+                          color={receipt === 'Lida' ? 'var(--ticks)' : undefined}
+                          aria-label={receipt}
+                        />
+                      ) : receipt === 'Aceita pela Evolution' ? (
+                        <Check size={15} aria-label={receipt} />
+                      ) : (
+                        <span>{receipt}</span>
+                      ))}
                   </small>
                 </div>
               </div>
@@ -480,82 +524,116 @@ function Thread({
           )}
           <div className="compose">
             {draft.file && (
-              <button disabled={busy} onClick={() => save({ ...draft, file: undefined, nonce: undefined })}>
-                {draft.file.name} · Remover
-              </button>
-            )}
-            <textarea
-              disabled={busy || !!draft.file}
-              ref={input}
-              aria-label="Mensagem para o cliente"
-              maxLength={4096}
-              rows={2}
-              value={draft.text}
-              onChange={(e) => save({ ...draft, text: e.target.value, nonce: undefined })}
-              placeholder={draft.file ? 'O anexo será enviado separadamente.' : 'Escreva uma resposta…'}
-            />
-            <div className="bar spread">
-              <div className="bar">
-                <label title="Anexar imagem, áudio ou PDF" className="attach">
-                  <Paperclip size={17} />
-                  <input
-                    aria-label="Anexar arquivo"
-                    type="file"
-                    disabled={busy}
-                    accept="image/png,image/jpeg,image/webp,audio/mpeg,audio/ogg,audio/wav,audio/mp4,application/pdf"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      if (!file) return;
-                      if (file.size > 5242880) return setError('Limite de 5 MB por anexo.');
-                      run(async () => {
-                        const reader = new FileReader();
-                        const data = await new Promise<string>((resolve, reject) => {
-                          reader.onload = () => resolve(String(reader.result));
-                          reader.onerror = reject;
-                          reader.readAsDataURL(file);
-                        });
-                        save({ ...draft, file: { data, name: file.name }, nonce: undefined });
-                      });
-                    }}
-                  />
-                </label>
-                <button className="lime" disabled={busy} onClick={() => ask()}>
-                  <Sparkles size={16} />
-                  {busy ? 'Aguarde…' : 'Meu Vendedor'}
-                </button>
-                {apiReady && (
-                  <button
-                    disabled={busy || chat.sellerOptOut}
-                    title="Usa uma chamada da API do projeto"
-                    onClick={() => ask(false, true)}
-                  >
-                    Gerar com OpenAI
-                  </button>
+              <div className="bar spread preview">
+                {image || draft.file.data.startsWith('data:audio/') ? (
+                  <TalkMedia key={draft.file.data.slice(-50)} src={draft.file.data} image={image} />
+                ) : (
+                  draft.file.name
                 )}
-                <PersonalAI
+                <button disabled={busy} onClick={() => save({ ...draft, file: undefined, nonce: undefined })}>
+                  <X size={15} />
+                  Remover
+                </button>
+              </div>
+            )}
+            <div className="writer">
+              <label title="Anexar áudio, imagem ou PDF" className="attach">
+                <Paperclip size={21} />
+                <input
+                  aria-label="Anexar arquivo"
+                  type="file"
                   disabled={busy || !!draft.file}
-                  draft={draft.text}
-                  incoming={
-                    messages
-                      .slice(-10)
-                      .reverse()
-                      .find((m) => m.direction === 'INBOUND' && m.messageType === 'TEXT')?.content
-                  }
-                  revision={last}
-                  insert={(text) => {
-                    save({ ...draft, text, nonce: undefined });
-                    input.current?.focus();
+                  accept="image/png,image/jpeg,image/webp,audio/mpeg,audio/ogg,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,audio/webm,application/pdf"
+                  onChange={(e) => {
+                    attach(e.target.files?.[0]);
+                    e.target.value = '';
                   }}
                 />
-              </div>
-              <button
-                className="primary"
-                disabled={!canSend || busy || (!draft.text.trim() && !draft.file)}
-                onClick={send}
-              >
-                Enviar <Send size={16} />
+              </label>
+              <label title="Enviar imagem" className="attach">
+                <ImagePlus size={21} />
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  aria-label="Enviar imagem"
+                  disabled={busy || !!draft.file}
+                  onChange={(e) => {
+                    attach(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              <textarea
+                disabled={busy || (!!draft.file && !image)}
+                ref={input}
+                aria-label="Mensagem para o cliente"
+                maxLength={image ? 1024 : 4096}
+                rows={1}
+                value={draft.text}
+                onChange={(e) => save({ ...draft, text: e.target.value, nonce: undefined })}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === 'Enter' &&
+                    !e.shiftKey &&
+                    !e.nativeEvent.isComposing &&
+                    !window.matchMedia('(pointer: coarse)').matches
+                  ) {
+                    e.preventDefault();
+                    if (!e.repeat) send();
+                  }
+                }}
+                placeholder={
+                  image ? 'Adicionar legenda…' : draft.file ? 'Anexo separado' : 'Digite uma mensagem'
+                }
+              />
+              {!draft.file && (
+                <VoiceRecorder
+                  ready={!busy && canSend}
+                  fail={setError}
+                  finish={(file) => save({ ...draft, file, nonce: undefined })}
+                />
+              )}
+              {(draft.file || draft.text.trim()) && (
+                <button
+                  className="round"
+                  aria-label="Enviar"
+                  title="Enviar"
+                  disabled={!canSend || busy}
+                  onClick={send}
+                >
+                  <Send size={19} />
+                </button>
+              )}
+            </div>
+            <div className="bar ai-tools">
+              <button className="lime" disabled={busy} onClick={() => ask()}>
+                <Sparkles size={16} />
+                {busy ? 'Aguarde…' : 'Meu Vendedor'}
               </button>
+              {apiReady && (
+                <button
+                  disabled={busy || chat.sellerOptOut}
+                  title="Usa uma chamada da API do projeto"
+                  onClick={() => ask(false, true)}
+                >
+                  Gerar com OpenAI
+                </button>
+              )}
+              <PersonalAI
+                disabled={busy || !!draft.file}
+                draft={draft.text}
+                incoming={
+                  messages
+                    .slice(-10)
+                    .reverse()
+                    .find((m) => m.direction === 'INBOUND' && m.messageType === 'TEXT')?.content
+                }
+                revision={last}
+                insert={(text) => {
+                  save({ ...draft, text, nonce: undefined });
+                  input.current?.focus();
+                }}
+              />
             </div>
           </div>
           {!canSend && (

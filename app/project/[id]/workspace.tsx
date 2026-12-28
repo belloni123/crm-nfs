@@ -1,4 +1,5 @@
 'use client';
+import { WhatsAppIcon } from '@/components/whatsapp-icon';
 
 import React, { useRef, useState } from 'react';
 import Image from 'next/image';
@@ -9,7 +10,6 @@ import {
   Columns3,
   Users,
   ListChecks,
-  MessageSquare,
   Settings,
   Shield,
   LogOut,
@@ -44,7 +44,7 @@ export function Workspace({
     [root + '/kanban', 'Kanban', Columns3],
     [root + '/leads', 'Leads', Users],
     [root + '/tasks', 'Tarefas', ListChecks],
-    [root + '/inbox', 'Inbox WhatsApp', MessageSquare],
+    [root + '/inbox', 'Inbox WhatsApp', WhatsAppIcon],
     [root + '/settings', 'Configurações', Settings],
     [root + '/help', 'Central de ajuda', CircleHelp],
     ['/admin', 'Superadmin', Shield],
