@@ -1,839 +1,758 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { 
-  getWhatsAppConversations, 
-  getWhatsAppMessages, 
-  sendWhatsAppMessage, 
-  associateLeadToConversation 
+import Link from 'next/link';
+import {
+  Search,
+  Send,
+  Sparkles,
+  Paperclip,
+  LockKeyhole,
+  MessageSquare,
+  ChevronLeft,
+  PanelRight,
+  Settings,
+  CornerDownLeft,
+  ListChecks,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import {
+  getWhatsAppConversations,
+  getWhatsAppInstances,
+  getWhatsAppMessages,
+  sendWhatsAppMessage,
+  associateLeadToConversation,
 } from '@/app/actions/whatsapp';
 import { createLead } from '@/app/actions/crm';
-import { 
-  Send, 
-  Paperclip, 
-  Image as ImageIcon, 
-  File as FileIcon, 
-  Music as AudioIcon, 
-  Search, 
-  User, 
-  Link2, 
-  X, 
-  Plus, 
-  Loader2, 
-  Check, 
-  CheckCheck,
-  AlertCircle,
-  MessageSquare,
-  Building2,
-  Phone,
-  ExternalLink
-} from 'lucide-react';
-
-interface Lead {
-  id: string;
-  name: string;
-  phone: string | null;
-  company: string | null;
-}
-
-interface WhatsAppInstance {
-  id: string;
-  name: string;
-  instanceName: string;
-  status: string;
-  type: string;
-}
-
-interface Message {
-  id: string;
-  remoteId: string | null;
-  content: string;
-  direction: string;
-  status: string;
-  messageType: string;
-  mediaUrl: string | null;
-  senderName: string | null;
-  createdAt: Date;
-}
-
-interface Conversation {
-  id: string;
-  whatsappId: string;
-  name: string;
-  lastMessageAt: Date;
-  leadId: string | null;
-  lead?: Lead | null;
-  instance: {
-    name: string;
-    instanceName: string;
-    type: string;
-  };
-  messages: Message[];
-}
-
-interface InboxPanelProps {
+import { suggest, confirmAction } from '@/app/actions/wolf';
+import { type Intent } from '@/lib/wolf';
+import { opportunityStatus, stageOutcome } from '@/lib/opportunity';
+type Chat = Awaited<ReturnType<typeof getWhatsAppConversations>>[number];
+type Msg = Awaited<ReturnType<typeof getWhatsAppMessages>>[number];
+type Props = {
   projectId: string;
-  initialConversations: Conversation[];
-  whatsappInstances: WhatsAppInstance[];
-  leads: Lead[];
-  pipelines?: any[];
-}
-
-export function InboxPanel({ projectId, initialConversations, whatsappInstances, leads, pipelines = [] }: InboxPanelProps) {
-  const [conversations, setConversations] = useState<Conversation[]>(initialConversations);
-  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
-  
-  // Estados de criação de leads
-  const [showCreateLeadForm, setShowCreateLeadForm] = useState(false);
-  const [newLeadName, setNewLeadName] = useState('');
-  const [newLeadStageId, setNewLeadStageId] = useState('');
-  const [isCreatingLead, setIsCreatingLead] = useState(false);
-  const searchParams = useSearchParams();
-  const selectedParam = searchParams?.get('selected') || null;
-
-  useEffect(() => {
-    if (selectedParam) {
-      setSelectedConversationId(selectedParam);
-    }
-  }, [selectedParam]);
-
-  useEffect(() => {
-    if (pipelines && pipelines.length > 0 && pipelines[0].stages && pipelines[0].stages.length > 0) {
-      setNewLeadStageId(pipelines[0].stages[0].id);
-    }
-  }, [pipelines]);
-
-  const handleCreateAndLinkLead = async () => {
-    if (!newLeadName.trim() || !newLeadStageId || !selectedConversationId) return;
-    setIsCreatingLead(true);
+  initial: Chat[];
+  channels: Awaited<ReturnType<typeof getWhatsAppInstances>>;
+  leads: { id: string; name: string; phone: string | null }[];
+  stages: { name: string; id: string; pipeline: { name: string } }[];
+  ready: boolean;
+  admin: boolean;
+  model?: string;
+};
+const display = (c: Chat) =>
+  c.lead?.name ||
+  (!/^\+?[\d@. ]+(lid)?$/.test(c.name)
+    ? c.name
+    : c.remoteJid?.endsWith('@s.whatsapp.net')
+      ? '+' + c.whatsappId
+      : 'Contato sem identificação');
+const initials = (s: string) =>
+  s
+    .split(' ')
+    .slice(0, 2)
+    .map((v) => v[0])
+    .join('')
+    .toUpperCase();
+const time = (date: Date) =>
+  new Date(date).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const states: Record<string, string> = {
+  SENDING: 'Aguardando confirmação',
+  SENT: 'Registro anterior',
+  ACCEPTED: 'Aceita pela Evolution',
+  DELIVERED: 'Entregue',
+  READ: 'Lida',
+  UNKNOWN: 'Sem confirmação',
+  FAILED: 'Falhou',
+  ECHO_LINKED: 'Aceita pela Evolution',
+};
+type Draft = { text: string; file?: { name: string; data: string }; nonce?: string; uncertain?: boolean };
+export function InboxPanel(props: Props) {
+  const { initial, projectId, channels, admin, ready } = props;
+  const [rows, setRows] = useState(initial),
+    [query, setQuery] = useState(''),
+    [channel, setChannel] = useState('');
+  const param = useSearchParams().get('selected');
+  const [id, select] = useState(param || '');
+  const [drafts, save] = useState<Record<string, Draft>>({});
+  const [error, setError] = useState(false);
+  const seq = useRef(0);
+  const load = useCallback(async () => {
+    const n = ++seq.current;
     try {
-      // 1. Cria o lead no CRM
-      const newLead = await createLead(projectId, {
-        name: newLeadName,
-        phone: activeConversation?.whatsappId,
-        stageId: newLeadStageId
-      });
-      
-      // 2. Vincula à conversa
-      const updated = await associateLeadToConversation(projectId, selectedConversationId, newLead.id);
-      
-      // 3. Atualiza a lista de conversas local
-      setConversations(prev => prev.map(c => c.id === selectedConversationId ? { ...c, leadId: updated.leadId, lead: updated.lead } : c));
-      
-      // 4. Reseta os estados do form
-      setShowCreateLeadForm(false);
-      setNewLeadName('');
-    } catch (err: any) {
-      console.error(err);
-      alert(err.message || 'Erro ao criar lead.');
-    } finally {
-      setIsCreatingLead(false);
-    }
-  };
-
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [inputText, setInputText] = useState('');
-  const [isSending, setIsSending] = useState(false);
-  
-  // Estados de vinculação de leads
-  const [isLinking, setIsLinking] = useState(false);
-  const [showLeadSelector, setShowLeadSelector] = useState(false);
-  const [leadSearchQuery, setLeadSearchQuery] = useState('');
-
-  // Dropdown de anexos
-  const [showAttachments, setShowAttachments] = useState(false);
-  const [fileError, setFileError] = useState<string | null>(null);
-
-  // Referência do input de arquivo oculto
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [attachmentType, setAttachmentType] = useState<'IMAGE' | 'AUDIO' | 'DOCUMENT'>('IMAGE');
-
-  // Referência para scroll das mensagens
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const messagesContainerRef = useRef<HTMLDivElement>(null);
-
-  // Encontra a conversa ativa selecionada
-  const activeConversation = conversations.find(c => c.id === selectedConversationId);
-
-  // 1. Polling de Atualização de Dados (a cada 5 segundos)
-  useEffect(() => {
-    const interval = setInterval(async () => {
-      try {
-        // Atualiza a lista de conversas
-        const updatedConversations = await getWhatsAppConversations(projectId);
-        setConversations(updatedConversations as any);
-
-        // Se houver uma conversa aberta, atualiza as mensagens dela
-        if (selectedConversationId) {
-          const updatedMessages = await getWhatsAppMessages(projectId, selectedConversationId);
-          
-          // Verifica se houve novas mensagens para forçar scroll
-          setMessages(prev => {
-            const hasNew = updatedMessages.length > prev.length;
-            if (hasNew) {
-              setTimeout(scrollToBottom, 50);
-            }
-            return updatedMessages as any;
-          });
-        }
-      } catch (err) {
-        console.error('Erro no polling do Inbox:', err);
+      const list = await getWhatsAppConversations(projectId);
+      if (n === seq.current) {
+        setRows(list);
+        setError(false);
       }
-    }, 5000);
-
-    return () => clearInterval(interval);
-  }, [projectId, selectedConversationId]);
-
-  // 2. Quando seleciona uma conversa, carrega as mensagens imediatamente
+    } catch {
+      setError(true);
+    }
+  }, [projectId]);
   useEffect(() => {
-    if (selectedConversationId) {
-      const loadMessages = async () => {
-        try {
-          const fetchedMessages = await getWhatsAppMessages(projectId, selectedConversationId);
-          setMessages(fetchedMessages as any);
-          setTimeout(scrollToBottom, 50);
-        } catch (err) {
-          console.error(err);
-        }
-      };
-      loadMessages();
-      setShowLeadSelector(false);
-      setLeadSearchQuery('');
-    } else {
-      setMessages([]);
-    }
-  }, [selectedConversationId]);
-
-  function scrollToBottom() {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }
-
-  // 3. Envio de mensagem de texto
-  const handleSendMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inputText.trim() || !selectedConversationId || isSending) return;
-
-    setIsSending(true);
-    const textToSend = inputText;
-    setInputText('');
-
-    try {
-      const newMsg = await sendWhatsAppMessage(projectId, selectedConversationId, textToSend, 'TEXT', null);
-      
-      // Adiciona localmente na tela para feedback instantâneo
-      setMessages(prev => [...prev, newMsg as any]);
-      
-      // Atualiza a lista de conversas para ordenar por última mensagem
-      const updatedConversations = await getWhatsAppConversations(projectId);
-      setConversations(updatedConversations as any);
-
-      setTimeout(scrollToBottom, 50);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsSending(false);
-    }
-  };
-
-  // 4. Envio de Arquivos (Convertidos em Base64 localmente no navegador)
-  const triggerFileInput = (type: 'IMAGE' | 'AUDIO' | 'DOCUMENT') => {
-    setAttachmentType(type);
-    setShowAttachments(false);
-    setFileError(null);
-    if (fileInputRef.current) {
-      fileInputRef.current.click();
-    }
-  };
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !selectedConversationId) return;
-
-    // Limite de tamanho de 5MB
-    const limitBytes = 5 * 1024 * 1024;
-    if (file.size > limitBytes) {
-      setFileError('Arquivo muito grande. O limite máximo é de 5MB.');
-      return;
-    }
-
-    setIsSending(true);
-    setFileError(null);
-
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const base64 = reader.result as string;
-        
-        // Envia o arquivo usando o nome dele como conteúdo (legível) e o base64 como URL
-        const newMsg = await sendWhatsAppMessage(
-          projectId, 
-          selectedConversationId, 
-          file.name, 
-          attachmentType, 
-          base64
-        );
-
-        setMessages(prev => [...prev, newMsg as any]);
-        
-        // Reseta campo de arquivo
-        if (e.target) e.target.value = '';
-
-        const updatedConversations = await getWhatsAppConversations(projectId);
-        setConversations(updatedConversations as any);
-
-        setTimeout(scrollToBottom, 50);
-      } catch (err: any) {
-        console.error(err);
-        setFileError(err.message || 'Falha ao enviar arquivo.');
-      } finally {
-        setIsSending(false);
-      }
-    };
-    reader.onerror = () => {
-      setFileError('Erro ao ler o arquivo físico.');
-      setIsSending(false);
-    };
-    reader.readAsDataURL(file);
-  };
-
-  // 5. Vincular conversa a um Lead existente
-  const handleLinkLead = async (leadId: string | null) => {
-    if (!selectedConversationId) return;
-    setIsLinking(true);
-    try {
-      const updated = await associateLeadToConversation(projectId, selectedConversationId, leadId);
-      
-      // Atualiza a conversa na lista
-      setConversations(prev => prev.map(c => c.id === selectedConversationId ? { ...c, leadId: updated.leadId, lead: updated.lead } : c));
-      setShowLeadSelector(false);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsLinking(false);
-    }
-  };
-
-  // Filtra conversas pelo termo de busca
-  const filteredConversations = conversations.filter(c => 
-    c.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    c.whatsappId.includes(searchTerm)
+    const t = setInterval(() => {
+      if (!document.hidden) load();
+    }, 12000);
+    return () => clearInterval(t);
+  }, [load]);
+  const chat = rows.find((c) => c.id === id);
+  const filtered = rows.filter(
+    (c) =>
+      (!channel || channel === c.instanceId) &&
+      [display(c), c.lead?.phone, c.messages[0]?.content, c.instance.name, c.whatsappId]
+        .join(' ')
+        .toLowerCase()
+        .includes(query.toLowerCase().trim()),
   );
-
-  // Filtra leads disponíveis para vinculação
-  const filteredLeads = leads.filter(lead => 
-    lead.name.toLowerCase().includes(leadSearchQuery.toLowerCase()) ||
-    (lead.company && lead.company.toLowerCase().includes(leadSearchQuery.toLowerCase()))
-  );
-
   return (
-    <div className="flex-1 flex h-screen overflow-hidden bg-transparent">
-      {/* 1. BARRA LATERAL: LISTA DE CHATS */}
-      <div className="w-80 md:w-96 border-r border-border-subtle bg-dark-glass-2 backdrop-blur-lg flex flex-col flex-shrink-0">
-        
-        {/* Header da Barra Lateral */}
-        <div className="p-4 border-b border-border-subtle space-y-3 flex-shrink-0">
-          <div>
-            <h1 className="text-lg font-extrabold font-display text-white tracking-tight">Inbox WhatsApp</h1>
-            <p className="text-[10px] text-text-secondary">Central de conversas unificadas por instância de WhatsApp.</p>
-          </div>
-
-          {/* Status das Instâncias */}
-          <div className="bg-glass-2 border border-border-subtle p-2.5 rounded-lg space-y-1.5">
-            <span className="text-[9px] font-bold text-accent uppercase tracking-wider block">Instâncias Ativas</span>
-            {whatsappInstances.length === 0 ? (
-              <p className="text-[10px] text-text-tertiary">Nenhuma instância cadastrada.</p>
-            ) : (
-              <div className="max-h-20 overflow-y-auto space-y-1 scrollbar-thin">
-                {whatsappInstances.map(inst => (
-                  <div key={inst.id} className="flex items-center justify-between text-[10px]">
-                    <span className="text-white font-medium truncate max-w-[150px]">{inst.name}</span>
-                    <span className={`px-1.5 py-0.5 rounded text-[8px] font-semibold ${
-                      inst.status === 'CONNECTED' 
-                        ? 'bg-accent/15 text-accent border border-accent/25' 
-                        : 'bg-glass-3 text-text-tertiary border border-border-subtle'
-                    }`}>
-                      {inst.status === 'CONNECTED' ? 'Conectado' : 'Desconectado'}
-                    </span>
-                  </div>
-                ))}
-              </div>
+    <div className={'wa inbox' + (chat ? ' chatting' : '')}>
+      <aside className="queue">
+        <div className="tools">
+          <div className="bar spread">
+            <h1>WhatsApp</h1>
+            {admin && (
+              <Link
+                aria-label="Configurar WhatsApp e WOLF"
+                href={'/project/' + projectId + '/settings?tab=whatsapp'}
+              >
+                <Settings size={18} />
+              </Link>
             )}
           </div>
-
-          {/* Campo de Busca */}
-          <div className="relative">
-            <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-text-tertiary" />
+          <label className="search">
+            <Search size={17} />
             <input
-              type="text"
-              placeholder="Buscar conversa por nome..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-8.5 bg-bg-base border border-border-subtle rounded-lg px-3 py-1.5 text-xs text-white outline-none focus:border-accent"
+              aria-label="Buscar conversas"
+              placeholder="Buscar conversa"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
             />
+          </label>
+          <select aria-label="Filtrar número" value={channel} onChange={(e) => setChannel(e.target.value)}>
+            <option value="">Todos os canais</option>
+            {channels.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          {!ready && <div className="warn">Envios pausados · Evolution sem configuração</div>}
+          <div className="bar spread">
+            <span className="cap">Conversas</span>
+            <small>{filtered.length}</small>
           </div>
+          {error && <button onClick={load}>Falha ao atualizar · Tentar de novo</button>}
         </div>
-
-        {/* Lista de Conversas */}
-        <div className="flex-1 overflow-y-auto divide-y divide-border-subtle custom-scrollbar">
-          {filteredConversations.length === 0 ? (
-            <div className="p-8 text-center text-text-tertiary text-xs">
-              Nenhuma conversa ativa encontrada.
+        <div className="people">
+          {!filtered.length && <p>Nenhuma conversa encontrada.</p>}
+          {filtered.map((c) => (
+            <button key={c.id} className="contact" aria-pressed={c.id === id} onClick={() => select(c.id)}>
+              <span className="avatar">{initials(display(c))}</span>
+              <span className="person">
+                <span className="bar spread">
+                  <b>{display(c)}</b>
+                  <small suppressHydrationWarning>{time(c.lastMessageAt)}</small>
+                </span>
+                <span className="excerpt">
+                  {drafts[c.id]?.text
+                    ? 'Rascunho · ' + drafts[c.id].text
+                    : c.messages[0]?.content || 'Sem mensagens'}
+                </span>
+                <small>
+                  {c.instance.name}
+                  {c.instance.status === 'ARCHIVED' ? ' · Arquivado' : ''}
+                </small>
+              </span>
+            </button>
+          ))}
+        </div>
+      </aside>
+      {chat ? (
+        <Thread
+          key={chat.id}
+          {...props}
+          chat={chat}
+          load={load}
+          back={() => select('')}
+          draft={drafts[id] || { text: '' }}
+          save={(d) => save((prev) => ({ ...prev, [id]: d }))}
+        />
+      ) : (
+        <div className="empty">
+          <MessageSquare size={32} />
+          <h2>{rows.length ? 'Selecione uma conversa' : 'Conecte seu primeiro número'}</h2>
+          <p>Abra o atendimento para consultar o lead e pedir uma sugestão ao WOLF.</p>
+          {admin && <Link href={'/project/' + projectId + '/settings?tab=whatsapp'}>Gerenciar conexões</Link>}
+        </div>
+      )}
+    </div>
+  );
+}
+function Thread({
+  projectId,
+  chat,
+  load,
+  back,
+  draft,
+  save,
+  ready,
+  model,
+  stages,
+  leads,
+}: Props & {
+  chat: Chat;
+  load: () => Promise<void>;
+  back: () => void;
+  draft: Draft;
+  save: (d: Draft) => void;
+}) {
+  const [messages, setMessages] = useState<Msg[]>([]),
+    [more, setMore] = useState(false),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState('');
+  const [panel, setPanel] = useState(false),
+    [action, setAction] = useState<'task' | 'note' | null>(null);
+  const [instruction, setInstruction] = useState('');
+  const [proposal, setProposal] = useState<{
+    advice: { message: string; privateTip: string; task: string };
+    source: string;
+    latest: string;
+    leadId: string | null;
+  } | null>(null);
+  const last = chat.messages[0]?.id || '',
+    id = chat.id,
+    lead = chat.lead;
+  const current = proposal?.latest === last && proposal.leadId === chat.leadId ? proposal : null;
+  const [search, setSearch] = useState(''),
+    [result, setResult] = useState('');
+  const drawer = useRef<HTMLDialogElement>(null),
+    end = useRef<HTMLDivElement>(null),
+    nonce = useRef(''),
+    input = useRef<HTMLTextAreaElement>(null);
+  const stale = proposal && !current;
+  const canSend =
+    ready && chat.instance.status === 'CONNECTED' && !!chat.remoteJid?.endsWith('@s.whatsapp.net');
+  const status = chat.messages[0]?.status,
+    lastDisplayed = messages.at(-1)?.id;
+  const historySize = useRef(0),
+    version = useRef(0);
+  const refresh = useCallback(async () => {
+    const revision = ++version.current;
+    const msgs = await getWhatsAppMessages(projectId, id);
+    if (revision !== version.current) return;
+    if (!historySize.current) setMore(msgs.length === 40);
+    setMessages((prev) => {
+      const pos = prev.findIndex((m) => m.id === msgs[0]?.id);
+      if (pos > 0) return [...prev.slice(0, pos), ...msgs];
+      return msgs;
+    });
+  }, [projectId, id]);
+  useEffect(() => {
+    refresh().catch(() => setError('Falha ao buscar mensagens.'));
+  }, [refresh, last, status]);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'nearest' });
+  }, [lastDisplayed]);
+  async function run(fn: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await fn();
+    } catch {
+      setError('Operação sem confirmação. Verifique o histórico antes de repetir.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  function ask(mode: Intent, local = false) {
+    run(async () => {
+      const r = await suggest(projectId, id, mode, draft.text, last, local, instruction);
+      if (!r.advice) {
+        setError(r.error || 'Sugestão indisponível.');
+        return;
+      }
+      setProposal({ advice: r.advice, latest: last, source: r.source, leadId: r.leadId });
+      setResult('');
+    });
+  }
+  function insert() {
+    if (!current || (draft.text && !confirm('Substituir o texto deste rascunho?'))) return;
+    save({ ...draft, text: current.advice.message, nonce: undefined });
+    input.current?.focus();
+  }
+  function send() {
+    if (!canSend || busy || (!draft.text.trim() && !draft.file)) return;
+    if (
+      draft.uncertain &&
+      !confirm(
+        'O envio anterior não foi confirmado. Confira o WhatsApp para evitar duplicidade. Iniciar um novo envio?',
+      )
+    )
+      return;
+    const key = draft.nonce || crypto.randomUUID();
+    save({ ...draft, nonce: key });
+    run(async () => {
+      const status = await sendWhatsAppMessage(
+        projectId,
+        id,
+        draft.file?.name || draft.text,
+        key,
+        draft.file?.data,
+      );
+      if (['ACCEPTED', 'READ', 'DELIVERED', 'ECHO_LINKED'].includes(status)) {
+        save({ text: draft.file ? draft.text : '' });
+        setProposal(null);
+      } else {
+        const uncertain = ['UNKNOWN', 'SENDING'].includes(status);
+        save({ ...draft, uncertain, nonce: undefined });
+        setError(
+          uncertain
+            ? 'Sem confirmação. Confira no aparelho antes de enviar de novo.'
+            : 'Envio recusado. Rascunho preservado. Revise o canal e o conteúdo.',
+        );
+      }
+      await Promise.all([load(), refresh()]);
+    });
+  }
+  function openReview(kind: 'task' | 'note') {
+    nonce.current = crypto.randomUUID();
+    setAction(kind);
+    drawer.current?.showModal();
+  }
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(10, 0, 0, 0);
+  return (
+    <>
+      <section className="thread">
+        <div className="head bar spread">
+          <div className="bar">
+            <button className="mobile" onClick={back} aria-label="Voltar às conversas">
+              <ChevronLeft size={18} />
+            </button>
+            <span className="avatar">{initials(display(chat))}</span>
+            <div>
+              <h2>{display(chat)}</h2>
+              <small>
+                {chat.instance.name} ·{' '}
+                {canSend
+                  ? 'Conectado'
+                  : chat.instance.status === 'ARCHIVED'
+                    ? 'Arquivado'
+                    : chat.instance.status === 'CONNECTED' && ready
+                      ? 'Identidade pendente'
+                      : 'Envio pausado'}
+              </small>
             </div>
-          ) : (
-            filteredConversations.map((chat) => {
-              const isActive = chat.id === selectedConversationId;
-              const lastMessage = chat.messages?.[0];
-              const isLeadLinked = !!chat.leadId;
-
-              return (
-                <div
-                  key={chat.id}
-                  onClick={() => setSelectedConversationId(chat.id)}
-                  className={`p-3.5 flex gap-3 items-start cursor-pointer transition-all border-l-2 ${
-                    isActive 
-                      ? 'bg-glass-4 border-accent' 
-                      : 'hover:bg-glass-1 border-transparent'
-                  }`}
-                >
-                  {/* Avatar de Contato */}
-                  <div className="h-10 w-10 rounded-lg bg-glass-3 border border-border-subtle flex items-center justify-center text-text-secondary font-bold text-xs flex-shrink-0">
-                    {chat.name.substring(0, 2).toUpperCase()}
-                  </div>
-
-                  {/* Detalhes da Conversa */}
-                  <div className="flex-1 min-w-0 space-y-1">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <h4 className="text-xs font-bold text-white truncate">{chat.name}</h4>
-                      <span className="text-[9px] text-text-tertiary flex-shrink-0">
-                        {new Date(chat.lastMessageAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
-                      </span>
-                    </div>
-
-                    <p className="text-[10px] text-text-tertiary truncate">
-                      {lastMessage ? (
-                        <>
-                          <span className="font-semibold text-text-secondary">{lastMessage.direction === 'OUTBOUND' ? 'Você: ' : ''}</span>
-                          {lastMessage.messageType !== 'TEXT' ? `[${lastMessage.messageType}] ` : ''}
-                          {lastMessage.content}
-                        </>
-                      ) : (
-                        'Sem mensagens'
-                      )}
-                    </p>
-
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="text-[8px] px-1 bg-glass-5 border border-border-subtle text-text-tertiary rounded">
-                        via {chat.instance.name}
-                      </span>
-                      {isLeadLinked ? (
-                        <span className="text-[8px] px-1.5 py-0.5 rounded bg-accent/10 border border-accent/20 text-accent font-semibold flex items-center gap-0.5">
-                          <User className="h-2.5 w-2.5" />
-                          Lead
-                        </span>
-                      ) : (
-                        <span className="text-[8px] px-1.5 py-0.5 rounded bg-glass-2 border border-border-subtle text-text-tertiary font-medium">
-                          Não vinculado
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
+          </div>
+          <button className="showlead" onClick={() => setPanel(true)} aria-label="Abrir ficha">
+            <PanelRight size={17} />
+            Ficha
+          </button>
         </div>
-      </div>
-
-      {/* 2. PAINEL DIREITO: ÁREA DE MENSAGENS */}
-      <div className="flex-1 flex flex-col bg-dark-glass-0">
-        {activeConversation ? (
-          <>
-            {/* Header do Chat */}
-            <div className="px-6 py-4 border-b border-border-subtle bg-dark-glass-2 backdrop-blur-lg flex justify-between items-center flex-shrink-0">
-              <div className="flex items-center gap-3">
-                <div className="h-9 w-9 rounded-lg bg-accent/15 border border-border-glass flex items-center justify-center text-accent font-bold text-sm">
-                  {activeConversation.name.substring(0, 2).toUpperCase()}
-                </div>
-                <div>
-                  <h2 className="text-sm font-bold text-white">{activeConversation.name}</h2>
-                  <p className="text-[10px] text-text-secondary flex items-center gap-1.5">
-                    <Phone className="h-3 w-3 text-text-tertiary" />
-                    +{activeConversation.whatsappId} • via {activeConversation.instance.name}
-                  </p>
+        <div className="history" role="log" aria-label="Histórico">
+          {more && (
+            <button
+              onClick={() =>
+                run(async () => {
+                  const prev = await getWhatsAppMessages(projectId, id, messages[0].id);
+                  historySize.current++;
+                  setMore(prev.length === 40);
+                  setMessages((existing) => [...prev, ...existing]);
+                })
+              }
+            >
+              Carregar anteriores
+            </button>
+          )}
+          {messages.map((m, i) => {
+            const mine = m.direction === 'OUTBOUND',
+              date = new Date(m.createdAt).toLocaleDateString('pt-BR');
+            const src =
+              m.mediaUrl && /^(https:\/\/|data:(image|audio)\/|data:application\/pdf;)/.test(m.mediaUrl)
+                ? m.mediaUrl
+                : '';
+            return (
+              <div key={m.id}>
+                {(!i || new Date(messages[i - 1].createdAt).toLocaleDateString('pt-BR') !== date) && (
+                  <div className="day">{date}</div>
+                )}
+                <div className={'bubble' + (mine ? ' mine' : '')}>
+                  {src && m.messageType === 'IMAGE' && (
+                    <img loading="lazy" referrerPolicy="no-referrer" alt="Imagem da conversa" src={src} />
+                  )}
+                  {src && m.messageType === 'AUDIO' && <audio controls preload="none" src={src} />}
+                  {src && (
+                    <a href={src} target="_blank" rel="noreferrer" download>
+                      Ver anexo
+                    </a>
+                  )}
+                  <p>{m.content}</p>
+                  <small>
+                    {mine
+                      ? (!m.confirmed && ['SENT', 'READ', 'DELIVERED'].includes(m.status)
+                          ? 'Registro anterior'
+                          : states[m.status] || 'Sem confirmação') + ' · '
+                      : ''}
+                    {time(m.createdAt)}
+                  </small>
                 </div>
               </div>
-
-              {/* Interface de Vinculação com o Lead */}
-              <div className="flex items-center gap-3">
-                {activeConversation.lead ? (
-                  <div className="bg-accent/5 border border-accent/20 rounded-lg p-2 flex items-center gap-2">
-                    <div className="text-left">
-                      <span className="text-[9px] text-text-tertiary block font-semibold">LEAD VINCULADO</span>
-                      <span className="text-xs font-bold text-white">{activeConversation.lead.name}</span>
-                    </div>
-                    <button 
-                      onClick={() => handleLinkLead(null)}
-                      title="Desvincular Lead"
-                      className="p-1 hover:bg-danger/10 hover:text-danger rounded cursor-pointer transition-all text-text-tertiary"
-                    >
-                      <X className="h-3.5 w-3.5" />
+            );
+          })}
+          <div ref={end} />
+        </div>
+        <div className="editor">
+          {current && (
+            <div className="wolf">
+              <div className="bar spread">
+                <strong className="bar lime">
+                  <Sparkles size={17} /> WOLF <small>{current.source}</small>
+                </strong>
+                <button onClick={() => setProposal(null)} aria-label="Fechar sugestão">
+                  <X size={15} />
+                </button>
+              </div>
+              <p className="sub">
+                <LockKeyhole size={13} /> {current.advice.privateTip}
+              </p>
+              {current.advice.message && (
+                <>
+                  <blockquote>{current.advice.message}</blockquote>
+                  <div className="bar">
+                    <button className="primary" disabled={busy} onClick={insert}>
+                      <CornerDownLeft size={15} />
+                      Inserir no rascunho
                     </button>
+                    <button disabled={busy} onClick={() => ask('Outra opção')}>
+                      <RefreshCw size={14} />
+                      Outra opção
+                    </button>
+                    {model && (
+                      <button
+                        disabled={busy}
+                        onClick={() => {
+                          run(async () => {
+                            const r = await suggest(projectId, id, 'Encurtar', current.advice.message, last);
+                            if (r.advice) setProposal({ ...current, advice: r.advice, source: r.source });
+                            else setError(r.error || 'Tente novamente.');
+                          });
+                        }}
+                      >
+                        Encurtar
+                      </button>
+                    )}
                   </div>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    {/* Botão e Popover de Vinculação */}
-                    <div className="relative">
-                      {showLeadSelector ? (
-                        <div className="absolute right-0 top-11 bg-bg-elevated border border-border-strong rounded-xl w-64 shadow-2xl p-3 z-30 space-y-2">
-                          <div className="flex justify-between items-center">
-                            <span className="text-[10px] font-bold text-accent uppercase tracking-wider">Vincular a Lead</span>
-                            <button 
-                              onClick={() => setShowLeadSelector(false)} 
-                              className="text-text-tertiary hover:text-white"
-                            >
-                              <X className="h-4 w-4" />
-                            </button>
-                          </div>
-                          <input
-                            type="text"
-                            placeholder="Buscar lead..."
-                            value={leadSearchQuery}
-                            onChange={(e) => setLeadSearchQuery(e.target.value)}
-                            className="w-full bg-bg-base border border-border-subtle rounded px-2.5 py-1.5 text-xs text-white outline-none"
-                          />
-                          <div className="max-h-40 overflow-y-auto space-y-1 custom-scrollbar">
-                            {filteredLeads.length === 0 ? (
-                              <p className="text-[10px] text-text-tertiary text-center py-2">Nenhum lead ativo.</p>
-                            ) : (
-                              filteredLeads.map(lead => (
-                                <button
-                                  key={lead.id}
-                                  onClick={() => handleLinkLead(lead.id)}
-                                  disabled={isLinking}
-                                  className="w-full text-left p-2 rounded hover:bg-glass-3 transition-all flex flex-col gap-0.5 text-xs border border-transparent hover:border-border-subtle"
-                                >
-                                  <span className="font-bold text-white">{lead.name}</span>
-                                  {lead.company && <span className="text-[9px] text-text-tertiary">{lead.company}</span>}
-                                </button>
-                              ))
-                            )}
-                          </div>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => {
-                            setShowLeadSelector(true);
-                            setShowCreateLeadForm(false);
-                          }}
-                          className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-500/25 border-none"
-                        >
-                          <Link2 className="h-3.5 w-3.5" />
-                          Vincular Lead CRM
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Botão e Popover de Criação de Novo Lead */}
-                    <div className="relative">
-                      {showCreateLeadForm ? (
-                        <div className="absolute right-0 top-11 bg-bg-elevated border border-border-strong rounded-xl w-72 shadow-2xl p-4 z-30 space-y-3">
-                          <div className="flex justify-between items-center">
-                            <span className="text-[10px] font-bold text-accent uppercase tracking-wider">Criar Novo Lead</span>
-                            <button 
-                              onClick={() => setShowCreateLeadForm(false)} 
-                              className="text-text-tertiary hover:text-white"
-                            >
-                              <X className="h-4 w-4" />
-                            </button>
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <label className="text-[9px] font-bold text-text-secondary uppercase">Nome do Lead</label>
-                            <input
-                              type="text"
-                              required
-                              placeholder="Nome Completo..."
-                              value={newLeadName}
-                              onChange={(e) => setNewLeadName(e.target.value)}
-                              className="w-full bg-bg-base border border-border-subtle rounded px-2.5 py-1.5 text-xs text-white outline-none focus:border-accent"
-                            />
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <label className="text-[9px] font-bold text-text-secondary uppercase">Funil & Estágio</label>
-                            <select
-                              value={newLeadStageId}
-                              onChange={(e) => setNewLeadStageId(e.target.value)}
-                              className="w-full bg-bg-base border border-border-subtle rounded px-2 py-1.5 text-xs text-white outline-none focus:border-accent"
-                            >
-                              {pipelines?.map(p => (
-                                <optgroup key={p.id} label={p.name} className="bg-bg-elevated text-white">
-                                  {p.stages.map((s: any) => (
-                                    <option key={s.id} value={s.id} className="text-white">
-                                      {s.name}
-                                    </option>
-                                  ))}
-                                </optgroup>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <label className="text-[9px] font-bold text-text-secondary uppercase">WhatsApp (Automático)</label>
-                            <input
-                              type="text"
-                              disabled
-                              value={activeConversation?.whatsappId}
-                              className="w-full bg-bg-base/50 border border-border-subtle rounded px-2.5 py-1.5 text-xs text-text-tertiary cursor-not-allowed outline-none"
-                            />
-                          </div>
-                          <button
-                            onClick={handleCreateAndLinkLead}
-                            disabled={isCreatingLead || !newLeadName.trim() || !newLeadStageId}
-                            className="w-full py-1.5 bg-accent hover:bg-accent-light text-black font-bold text-xs rounded transition-all cursor-pointer flex items-center justify-center gap-1"
-                          >
-                            {isCreatingLead && <Loader2 className="h-3 w-3 animate-spin" />}
-                            Confirmar e Vincular
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => {
-                            setShowCreateLeadForm(true);
-                            setShowLeadSelector(false);
-                            if (pipelines && pipelines.length > 0 && pipelines[0].stages && pipelines[0].stages.length > 0) {
-                              setNewLeadStageId(pipelines[0].stages[0].id);
-                            }
-                          }}
-                          className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-lg shadow-blue-600/20 border-none"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          Criar Lead
-                        </button>
-                      )}
-                    </div>
-                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {stale && <p className="warn">Conversa alterada. Peça uma nova sugestão.</p>}
+          {error && (
+            <p className="warn" role="alert">
+              {error}
+            </p>
+          )}
+          {model && (
+            <details>
+              <summary>Orientar o WOLF</summary>
+              <input
+                aria-label="Orientação para o WOLF"
+                placeholder="Ex. Seja mais direto e termine com uma pergunta"
+                maxLength={400}
+                value={instruction}
+                onChange={(e) => setInstruction(e.target.value)}
+              />
+              <button disabled={busy} onClick={() => ask('Retomar contato')}>
+                Preparar retorno
+              </button>
+            </details>
+          )}
+          <div className="compose">
+            {draft.file && (
+              <button disabled={busy} onClick={() => save({ ...draft, file: undefined, nonce: undefined })}>
+                {draft.file.name} · Remover
+              </button>
+            )}
+            <textarea
+              disabled={busy || !!draft.file}
+              ref={input}
+              aria-label="Mensagem para o cliente"
+              maxLength={4096}
+              rows={2}
+              value={draft.text}
+              onChange={(e) => save({ ...draft, text: e.target.value, nonce: undefined })}
+              placeholder={draft.file ? 'O anexo será enviado separadamente.' : 'Escreva uma resposta…'}
+            />
+            <div className="bar spread">
+              <div className="bar">
+                <label title="Anexar imagem, áudio ou PDF" className="attach">
+                  <Paperclip size={17} />
+                  <input
+                    aria-label="Anexar arquivo"
+                    type="file"
+                    disabled={busy}
+                    accept="image/png,image/jpeg,image/webp,audio/mpeg,audio/ogg,audio/wav,audio/mp4,application/pdf"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      if (file.size > 5242880) return setError('Limite de 5 MB por anexo.');
+                      run(async () => {
+                        const reader = new FileReader();
+                        const data = await new Promise<string>((resolve, reject) => {
+                          reader.onload = () => resolve(String(reader.result));
+                          reader.onerror = reject;
+                          reader.readAsDataURL(file);
+                        });
+                        save({ ...draft, file: { data, name: file.name }, nonce: undefined });
+                      });
+                    }}
+                  />
+                </label>
+                <button
+                  className="lime"
+                  disabled={busy}
+                  onClick={() => ask(draft.text && model ? 'Melhorar texto' : 'Responder')}
+                >
+                  <Sparkles size={16} />
+                  {busy
+                    ? 'Aguarde…'
+                    : model
+                      ? draft.text
+                        ? 'Melhorar texto'
+                        : 'Pedir ao WOLF'
+                      : 'WOLF · Guia local'}
+                </button>
+                {model && (
+                  <button disabled={busy} onClick={() => ask('Responder', true)}>
+                    Guia local
+                  </button>
                 )}
               </div>
-            </div>
-
-            {/* Espaço de Mensagens (Body) */}
-            <div 
-              ref={messagesContainerRef}
-              className="flex-1 overflow-y-auto p-6 space-y-4 custom-scrollbar bg-dark-glass-1"
-            >
-              {messages.length === 0 ? (
-                <div className="h-full flex items-center justify-center text-text-tertiary text-xs">
-                  Nenhuma mensagem nesta conversa. Envie uma mensagem de texto ou mídia abaixo.
-                </div>
-              ) : (
-                messages.map((msg) => {
-                  const isOutbound = msg.direction === 'OUTBOUND';
-                  return (
-                    <div 
-                      key={msg.id} 
-                      className={`flex ${isOutbound ? 'justify-end' : 'justify-start'}`}
-                    >
-                      <div className={`max-w-[70%] rounded-2xl px-4 py-2.5 text-xs shadow-md border ${
-                        isOutbound 
-                          ? 'bg-accent/15 border-accent/30 text-text-primary rounded-tr-none' 
-                          : 'bg-glass-2 border-border-subtle text-text-primary rounded-tl-none'
-                      }`}>
-                        {/* Remetente se for Inbound */}
-                        {!isOutbound && msg.senderName && (
-                          <span className="text-[9px] font-bold text-accent block mb-1">{msg.senderName}</span>
-                        )}
-
-                        {/* Renderização conforme tipo de mensagem */}
-                        {msg.messageType === 'IMAGE' && (
-                          <div className="space-y-1.5 max-w-sm">
-                            <img 
-                              src={msg.mediaUrl || ''} 
-                              alt="Mídia WhatsApp" 
-                              className="rounded-lg max-h-60 object-cover w-full border border-border-subtle bg-black/40"
-                              onError={(e) => {
-                                // Fallback em caso de erro de carregamento de base64/url
-                                e.currentTarget.style.display = 'none';
-                              }}
-                            />
-                            <p className="leading-relaxed whitespace-pre-wrap">{msg.content || 'Imagem'}</p>
-                          </div>
-                        )}
-
-                        {msg.messageType === 'AUDIO' && (
-                          <div className="space-y-1.5">
-                            <audio src={msg.mediaUrl || ''} controls className="h-8 max-w-[240px] opacity-90" />
-                            <p className="text-[9px] text-text-tertiary italic">Áudio do WhatsApp</p>
-                          </div>
-                        )}
-
-                        {msg.messageType === 'DOCUMENT' && (
-                          <div className="flex items-center gap-3 bg-glass-3 border border-border-subtle p-2 rounded-lg">
-                            <FileIcon className="h-8 w-8 text-accent-light flex-shrink-0" />
-                            <div className="min-w-0">
-                              <p className="font-bold text-text-primary truncate max-w-[180px]">{msg.content}</p>
-                              <a 
-                                href={msg.mediaUrl || '#'} 
-                                download={msg.content}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-[10px] text-accent font-semibold hover:underline flex items-center gap-1 mt-0.5"
-                              >
-                                <ExternalLink className="h-3 w-3" />
-                                Baixar Arquivo
-                              </a>
-                            </div>
-                          </div>
-                        )}
-
-                        {msg.messageType === 'TEXT' && (
-                          <p className="leading-relaxed whitespace-pre-wrap">{msg.content}</p>
-                        )}
-
-                        {/* Rodapé do Balão de Mensagem (Data e Status) */}
-                        <div className="flex items-center justify-end gap-1.5 mt-1.5">
-                          <span className="text-[8px] text-text-tertiary font-medium">
-                            {new Date(msg.createdAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
-                          </span>
-                          {isOutbound && (
-                            <span className="text-accent flex-shrink-0">
-                              {msg.status === 'READ' ? (
-                                <CheckCheck className="h-3 w-3 text-accent" />
-                              ) : (
-                                <Check className="h-3 w-3 text-text-tertiary" />
-                              )}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-              <div ref={messagesEndRef} />
-            </div>
-
-            {/* Alerta de erro de arquivo, se houver */}
-            {fileError && (
-              <div className="px-6 py-2 bg-danger/10 border-t border-danger/25 text-danger flex items-center gap-2 text-xs flex-shrink-0">
-                <AlertCircle className="h-4 w-4" />
-                <span className="font-semibold">{fileError}</span>
-                <button onClick={() => setFileError(null)} className="ml-auto text-danger hover:underline font-bold">Fechar</button>
-              </div>
-            )}
-
-            {/* Input Footer */}
-            <div className="p-4 border-t border-border-subtle bg-dark-glass-2 backdrop-blur-lg flex-shrink-0">
-              <form onSubmit={handleSendMessage} className="flex items-center gap-3 max-w-4xl mx-auto relative">
-                
-                {/* Inputs invisíveis de arquivo */}
-                <input
-                  type="file"
-                  ref={fileInputRef}
-                  onChange={handleFileChange}
-                  className="hidden"
-                  accept={
-                    attachmentType === 'IMAGE' 
-                      ? 'image/*' 
-                      : attachmentType === 'AUDIO' 
-                        ? 'audio/*' 
-                        : 'application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain'
-                  }
-                />
-
-                {/* Botão de Anexo */}
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setShowAttachments(!showAttachments)}
-                    className="p-2.5 rounded-lg bg-glass-2 hover:bg-glass-5 border border-border-subtle text-text-secondary hover:text-white transition-all cursor-pointer"
-                  >
-                    <Paperclip className="h-4 w-4" />
-                  </button>
-
-                  {showAttachments && (
-                    <div className="absolute left-0 bottom-12 bg-bg-elevated border border-border-strong rounded-xl w-44 shadow-2xl p-1.5 z-30 space-y-0.5">
-                      <button
-                        type="button"
-                        onClick={() => triggerFileInput('IMAGE')}
-                        className="w-full text-left px-3 py-2 text-xs text-text-secondary hover:text-white hover:bg-glass-3 rounded-lg transition-all flex items-center gap-2"
-                      >
-                        <ImageIcon className="h-4 w-4 text-accent" />
-                        Enviar Imagem
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => triggerFileInput('AUDIO')}
-                        className="w-full text-left px-3 py-2 text-xs text-text-secondary hover:text-white hover:bg-glass-3 rounded-lg transition-all flex items-center gap-2"
-                      >
-                        <AudioIcon className="h-4 w-4 text-accent" />
-                        Enviar Áudio
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => triggerFileInput('DOCUMENT')}
-                        className="w-full text-left px-3 py-2 text-xs text-text-secondary hover:text-white hover:bg-glass-3 rounded-lg transition-all flex items-center gap-2"
-                      >
-                        <FileIcon className="h-4 w-4 text-accent" />
-                        Enviar Documento
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* Input de Texto */}
-                <input
-                  required
-                  type="text"
-                  placeholder="Digite sua mensagem de texto..."
-                  value={inputText}
-                  onChange={(e) => setInputText(e.target.value)}
-                  className="flex-1 bg-bg-base border border-border-subtle rounded-xl px-4 py-3 text-xs text-white outline-none focus:border-accent"
-                />
-
-                {/* Botão de Enviar */}
-                <button
-                  type="submit"
-                  disabled={isSending || !inputText.trim()}
-                  className="p-3 bg-accent text-black rounded-xl hover:bg-accent-light transition-all flex items-center justify-center cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isSending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Send className="h-4 w-4" />
-                  )}
-                </button>
-              </form>
-            </div>
-          </>
-        ) : (
-          /* Estado Vazio */
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
-            <div className="h-16 w-16 rounded-2xl bg-glass-1 border border-border-subtle flex items-center justify-center text-text-tertiary">
-              <MessageSquare className="h-8 w-8" />
-            </div>
-            <div>
-              <h3 className="text-md font-bold text-white font-display">Nenhum Chat Selecionado</h3>
-              <p className="text-xs text-text-secondary max-w-sm mt-1 mx-auto">
-                Selecione uma conversa na lista lateral para visualizar o histórico de mensagens e responder seus leads.
-              </p>
-            </div>
-            <div className="pt-4 flex justify-center gap-6 text-[10px] text-text-tertiary border-t border-border-subtle w-full max-w-md">
-              <div className="space-y-0.5">
-                <span className="font-semibold text-white block">Decisor</span>
-                <span>Contato chave</span>
-              </div>
-              <div className="space-y-0.5">
-                <span className="font-semibold text-white block">ICP Ideal</span>
-                <span>Perfil de cliente ideal</span>
-              </div>
-              <div className="space-y-0.5">
-                <span className="font-semibold text-white block">High Ticket</span>
-                <span>Oportunidade de alto valor</span>
-              </div>
+              <button
+                className="primary"
+                disabled={!canSend || busy || (!draft.text.trim() && !draft.file)}
+                onClick={send}
+              >
+                Enviar <Send size={16} />
+              </button>
             </div>
           </div>
+          {!canSend && (
+            <small>
+              {ready && chat.instance.status === 'CONNECTED'
+                ? 'Número sem confirmação. Aguarde uma mensagem com telefone verificado ou inicie pelo lead.'
+                : 'Envios pausados. Você pode preparar um rascunho.'}
+            </small>
+          )}
+        </div>
+      </section>
+      <aside className={'record' + (panel ? ' showing' : '')}>
+        <div className="bar spread">
+          <h2>Ficha do lead</h2>
+          <button className="showlead" aria-label="Fechar ficha" onClick={() => setPanel(false)}>
+            <X size={16} />
+          </button>
+        </div>
+        {lead ? (
+          <>
+            <h3>{lead.name}</h3>
+            <p className="sub">
+              {lead.company} {lead.phone}
+            </p>
+            {lead.pipelineEntries.map((e, i) => (
+              <div key={i}>
+                <small>{e.pipeline.name}</small>
+                <p className="stage">
+                  {e.stage.name}{' '}
+                  {opportunityStatus(e.status, e.stage.name) === 'WON'
+                    ? '· Ganho'
+                    : opportunityStatus(e.status, e.stage.name) === 'LOST'
+                      ? '· Perdido'
+                      : ''}
+                </p>
+              </div>
+            ))}
+            <small>Origem</small>
+            <p>{lead.origin?.name || 'Não informada'}</p>
+            <small>Responsável</small>
+            <p>{lead.assignedUser?.name || 'Não atribuído'}</p>
+            <div className="next">
+              <strong className="bar">
+                <ListChecks size={18} />
+                Próxima ação
+              </strong>
+              {current ? (
+                <>
+                  <p>{current.advice.task}</p>
+                  <button disabled={busy} onClick={() => openReview('task')}>
+                    Revisar tarefa
+                  </button>
+                  <button disabled={busy} onClick={() => openReview('note')}>
+                    Registrar nota
+                  </button>
+                </>
+              ) : (
+                <p>Peça uma sugestão ao WOLF para preparar o próximo passo.</p>
+              )}
+              {result && (
+                <p role="status" className="lime">
+                  {result}
+                </p>
+              )}
+            </div>
+            <button
+              onClick={() => {
+                if (confirm('Desvincular este lead mantendo o histórico?'))
+                  run(async () => {
+                    await associateLeadToConversation(projectId, id, null);
+                    await load();
+                  });
+              }}
+            >
+              Desvincular lead
+            </button>
+          </>
+        ) : (
+          <>
+            <p>Escolha o contato correto para liberar tarefas e notas.</p>
+            <input
+              placeholder="Buscar lead"
+              aria-label="Buscar lead"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {search &&
+              leads
+                .filter((l) => (l.name + ' ' + (l.phone || '')).toLowerCase().includes(search.toLowerCase()))
+                .slice(0, 6)
+                .map((l) => (
+                  <button
+                    key={l.id}
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        await associateLeadToConversation(projectId, id, l.id);
+                        await load();
+                      })
+                    }
+                  >
+                    {l.name} · {l.phone}
+                  </button>
+                ))}
+            <details>
+              <summary>Criar lead</summary>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const data = new FormData(e.currentTarget);
+                  run(async () => {
+                    const newLead = await createLead(projectId, {
+                      stageId: String(data.get('stage')),
+                      name: String(data.get('name')),
+                      phone: chat.remoteJid?.endsWith('@s.whatsapp.net') ? chat.whatsappId : undefined,
+                      preserveExistingOpportunity: true,
+                    });
+                    await associateLeadToConversation(projectId, id, newLead.id);
+                    await load();
+                  });
+                }}
+              >
+                <label>
+                  Nome
+                  <input required name="name" />
+                </label>
+                <label>
+                  Etapa
+                  <select required name="stage">
+                    {stages
+                      .filter((s) => stageOutcome(s.name) === 'OPEN')
+                      .map((s) => (
+                        <option value={s.id} key={s.id}>
+                          {s.pipeline.name} · {s.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <button disabled={busy}>Criar e vincular</button>
+              </form>
+            </details>
+          </>
         )}
-      </div>
-    </div>
+        <details>
+          <summary>Contexto do WOLF</summary>
+          <p>
+            {model
+              ? 'Ao pedir, enviamos até dez mensagens de texto, o rascunho e as etapas à OpenAI. Sem anexos.'
+              : 'Sugestões predefinidas por tema da última mensagem. Sem envio para IA.'}
+          </p>
+        </details>
+      </aside>
+      <dialog ref={drawer} onClose={() => setAction(null)}>
+        {action && current && lead ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const data = new FormData(e.currentTarget);
+              run(async () => {
+                const r = await confirmAction(
+                  projectId,
+                  id,
+                  lead.id,
+                  last,
+                  action,
+                  String(data.get('text')),
+                  action === 'task' ? new Date(String(data.get('due'))).toISOString() : '',
+                  nonce.current,
+                );
+                if (r === 'OK') {
+                  setError('');
+                  setResult(action === 'task' ? 'Tarefa criada.' : 'Nota interna registrada.');
+                  drawer.current?.close();
+                } else setError(r);
+              });
+            }}
+          >
+            <h2>{action === 'task' ? 'Criar tarefa' : 'Salvar nota interna'}</h2>
+            <p>{lead.name} · Sem envio ao cliente</p>
+            <textarea
+              required
+              maxLength={500}
+              rows={4}
+              name="text"
+              aria-label="Descrição"
+              defaultValue={action === 'task' ? current.advice.task : current.advice.privateTip}
+            />
+            {action === 'task' && (
+              <label>
+                Retorno para você · Horário local
+                <input
+                  type="datetime-local"
+                  name="due"
+                  required
+                  defaultValue={new Date(+tomorrow - tomorrow.getTimezoneOffset() * 60000)
+                    .toISOString()
+                    .slice(0, 16)}
+                />
+              </label>
+            )}
+            <p role="alert">{error}</p>
+            <div className="bar spread">
+              <button type="button" disabled={busy} onClick={() => drawer.current?.close()}>
+                Cancelar
+              </button>
+              <button className="primary" disabled={busy}>
+                Confirmar
+              </button>
+            </div>
+          </form>
+        ) : (
+          <button onClick={() => drawer.current?.close()}>Conversa alterada · Voltar</button>
+        )}
+      </dialog>
+    </>
   );
 }

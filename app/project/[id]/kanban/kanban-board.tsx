@@ -458,7 +458,14 @@ export function KanbanBoard({
     if (!leadDetail) return;
     setIsStartingChat(true);
     try {
-      const res = await startWhatsAppConversation(projectId, leadDetail.id);
+      let res = await startWhatsAppConversation(projectId, leadDetail.id);
+      if (res.channels) {
+        const choice = prompt('Escolha o canal de origem pelo número da lista.\n'+res.channels.map((c,i)=> (i+1)+' · '+c.name).join('\n'));
+        if(!choice)return;
+        const channel = res.channels[Number(choice)-1];
+        if(!channel)return alert('Canal inválido.');
+        res = await startWhatsAppConversation(projectId, leadDetail.id, channel.id);
+      }
       if (res.success && res.conversationId) {
         router.push(`/project/${projectId}/inbox?selected=${res.conversationId}`);
       } else {

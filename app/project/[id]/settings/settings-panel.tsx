@@ -31,11 +31,7 @@ import {
   updateForm,
   deleteForm
 } from '@/app/actions/crm';
-import {
-  createWhatsAppInstance,
-  deleteWhatsAppInstance,
-  getQRCode
-} from '@/app/actions/whatsapp';
+import {ChannelSettings} from './channel-settings';
 import {
   getUserCalendarIntegrations,
   disconnectCalendarIntegration
@@ -149,7 +145,6 @@ interface WhatsAppInstance {
   id: string;
   name: string;
   instanceName: string;
-  token: string | null;
   status: string;
   type: string;
 }
@@ -206,6 +201,7 @@ interface SettingsPanelProps {
   webhooks: WebhookEndpoint[];
   webhookLogs: WebhookLog[];
   whatsappInstances: WhatsAppInstance[];
+  channelReady:boolean;
   members: Member[];
   initialApiKeyPrefix?: string | null;
   initialForms: Form[];
@@ -221,7 +217,7 @@ export function SettingsPanel({
   customFieldDefs: initialCustomFieldDefs,
   webhooks: initialWebhooks,
   webhookLogs,
-  whatsappInstances: initialWhatsappInstances,
+  whatsappInstances: initialWhatsappInstances, channelReady,
   members: initialMembers,
   initialApiKeyPrefix,
   initialForms,
@@ -310,8 +306,6 @@ export function SettingsPanel({
   const [lostList, setLostList] = useState<LostStatus[]>(initialLostStatuses);
   const [customList, setCustomList] = useState<CustomFieldDef[]>(initialCustomFieldDefs);
   const [webhooksList, setWebhooksList] = useState<WebhookEndpoint[]>(initialWebhooks);
-  const [whatsappList, setWhatsappList] = useState<WhatsAppInstance[]>(initialWhatsappInstances);
-
   // Estados para Gestão de Formulários Embutidos
   const [formsList, setFormsList] = useState<Form[]>(initialForms || []);
   const [isFormEditorOpen, setIsFormEditorOpen] = useState(false);
@@ -608,7 +602,6 @@ ${fieldsHtml}
   );
   
   const [isPending, setIsPending] = useState(false);
-  const [qrState, setQrState] = useState<{ instanceId: string; code: string | null; loading: boolean } | null>(null);
 
   // Estados para API Key
   const [apiKeyPrefix, setApiKeyPrefix] = useState<string | null>(initialApiKeyPrefix || null);
@@ -676,10 +669,6 @@ ${fieldsHtml}
     { key: 'phone', sourceType: 'FIELD', source: 'phone' },
   ]);
 
-  // Form de WhatsApp
-  const [newWhatsappName, setNewWhatsappName] = useState('');
-  const [newWhatsappType, setNewWhatsappType] = useState('WHATSAPP');
-
   // Utilitário para copiar link
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -727,7 +716,7 @@ ${fieldsHtml}
       alert('Não é possível excluir o único funil do projeto.');
       return;
     }
-    if (!confirm(`Tem certeza que deseja excluir o funil "${selectedPipeline.name}"? Todos os estágios e participações dos leads nele serão permanentemente apagados!`)) {
+    if (!confirm(`Tem certeza que deseja excluir o funil "${selectedPipeline.name}"? Exclusão disponível apenas para funis sem oportunidades, webhooks ou formulários.`)) {
       return;
     }
     setIsPending(true);
@@ -789,7 +778,7 @@ ${fieldsHtml}
   };
 
   const handleDeleteStage = async (stageId: string) => {
-    if (!confirm('Deseja excluir este estágio comercial? Os leads serão preservados, mas deixarão de participar deste funil.')) return;
+    if (!confirm('Deseja excluir este estágio comercial? A exclusão será bloqueada se houver oportunidades, webhooks ou formulários vinculados.')) return;
     setIsPending(true);
     try {
       await deleteStage(projectId, stageId);
@@ -798,7 +787,7 @@ ${fieldsHtml}
         ? { ...pipeline, stages: stages.filter((stage) => stage.id !== stageId) }
         : pipeline));
     } catch (err) {
-      console.error(err);
+      setStageOrderMessage('Exclusão bloqueada. Confira oportunidades, formulários e webhooks vinculados.');
     } finally {
       setIsPending(false);
     }
@@ -1200,52 +1189,8 @@ ${fieldsHtml}
     }
   };
 
-  const handleAddWhatsapp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newWhatsappName.trim()) return;
-    setIsPending(true);
-    try {
-      const created = await createWhatsAppInstance(projectId, newWhatsappName, newWhatsappType);
-      setWhatsappList([...whatsappList, created as any]);
-      setNewWhatsappName('');
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsPending(false);
-    }
-  };
-
-  const handleDeleteWhatsapp = async (instanceId: string) => {
-    if (!confirm('Deseja deletar esta instância de conexão? A conexão com a Evolution API será desfeita.')) return;
-    setIsPending(true);
-    try {
-      await deleteWhatsAppInstance(projectId, instanceId);
-      setWhatsappList(whatsappList.filter(w => w.id !== instanceId));
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsPending(false);
-    }
-  };
-
-  const handleRequestQRCode = async (instanceId: string) => {
-    setQrState({ instanceId, code: null, loading: true });
-    try {
-      const result = await getQRCode(projectId, instanceId);
-      if (result.success && result.qrcode) {
-        setQrState({ instanceId, code: result.qrcode, loading: false });
-      } else {
-        alert(result.message || 'QR Code não gerado.');
-        setQrState(null);
-      }
-    } catch (err) {
-      console.error(err);
-      setQrState(null);
-    }
-  };
-
   return (
-    <div className="flex-1 p-6 md:p-8 space-y-6 max-w-6xl mx-auto flex flex-col md:flex-row gap-8 h-screen overflow-hidden">
+    <div className="flex-1 w-full p-4 md:p-8 max-w-6xl mx-auto flex flex-col md:flex-row gap-5 md:h-screen md:overflow-hidden">
       
       {/* Coluna Esquerda: Menu de Configurações (W-64) */}
       <div className="w-full md:w-60 flex-shrink-0 flex flex-col">
@@ -2070,130 +2015,7 @@ ${fieldsHtml}
         )}
 
         {/* ABA 7: CONEXÕES WHATSAPP */}
-        {activeTab === 'whatsapp' && (
-          <div className="space-y-6">
-            <div>
-              <h2 className="text-md font-bold text-white font-display mb-1">Gerenciamento de Canais WhatsApp</h2>
-              <p className="text-xs text-text-secondary">Cadastre instâncias da Evolution API para parear números de atendimento e chats no CRM.</p>
-            </div>
-
-            {/* Form */}
-            <form onSubmit={handleAddWhatsapp} className="flex gap-2 items-end bg-glass-1 border border-border-subtle p-4 rounded-xl">
-              <div className="flex-1 flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-text-secondary uppercase">Nome de Identificação (Ex: WhatsApp Comercial)</label>
-                <input
-                  required
-                  type="text"
-                  placeholder="Nome do número"
-                  value={newWhatsappName}
-                  onChange={(e) => setNewWhatsappName(e.target.value)}
-                  className="bg-bg-base border border-border-subtle rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-accent"
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-text-secondary uppercase">Canal/Tipo</label>
-                <select
-                  value={newWhatsappType}
-                  onChange={(e) => setNewWhatsappType(e.target.value)}
-                  className="bg-bg-base border border-border-subtle rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-accent"
-                >
-                  <option value="WHATSAPP">WhatsApp</option>
-                  <option value="INSTAGRAM">Instagram (Pronto no Banco)</option>
-                </select>
-              </div>
-              <button
-                type="submit"
-                disabled={isPending}
-                className="px-4 py-2 bg-accent hover:bg-accent-light text-black font-bold text-xs rounded-lg transition-all h-9 cursor-pointer"
-              >
-                Registrar
-              </button>
-            </form>
-
-            {/* Listagem */}
-            <div className="space-y-4">
-              {whatsappList.map((inst) => {
-                const evolutionWebhookUrl = `${baseUrl}/api/webhooks/whatsapp`;
-                return (
-                  <div key={inst.id} className="p-4 bg-glass-2 border border-border-subtle rounded-xl text-xs space-y-4 relative">
-                    <button
-                      onClick={() => handleDeleteWhatsapp(inst.id)}
-                      className="absolute top-4 right-4 text-text-tertiary hover:text-danger p-1 cursor-pointer"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-
-                    <div className="flex items-center gap-3">
-                      <div className="h-8 w-8 rounded-lg bg-accent/10 flex items-center justify-center text-accent">
-                        <MessageSquare className="h-4 w-4" />
-                      </div>
-                      <div>
-                        <h4 className="font-bold text-white text-sm">{inst.name}</h4>
-                        <p className="text-[9px] text-text-secondary mt-0.5">
-                          Cod. Instância: {inst.instanceName} • Canal: <span className="text-white font-bold">{inst.type}</span>
-                        </p>
-                      </div>
-                      
-                      <span className={`ml-auto px-2 py-0.5 rounded text-[9px] font-bold border ${
-                        inst.status === 'CONNECTED' 
-                          ? 'bg-accent/10 text-accent border-accent/20' 
-                          : 'bg-danger/10 text-danger border-danger/20'
-                      }`}>
-                        {inst.status === 'CONNECTED' ? 'CONECTADO' : 'DESCONECTADO'}
-                      </span>
-                    </div>
-
-                    {/* Ações adicionais */}
-                    {inst.status !== 'CONNECTED' && inst.type === 'WHATSAPP' && (
-                      <div className="pt-2 border-t border-border-subtle flex flex-col items-center gap-3">
-                        <button
-                          onClick={() => handleRequestQRCode(inst.id)}
-                          className="flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent-light text-black font-bold text-xs rounded-lg transition-all cursor-pointer"
-                        >
-                          <QrCode className="h-3.5 w-3.5" />
-                          Gerar QR Code para Pareamento
-                        </button>
-
-                        {/* Exibe QR Code se disponível */}
-                        {qrState?.instanceId === inst.id && (
-                          <div className="bg-white p-3 rounded-xl border border-border-strong flex flex-col items-center justify-center gap-2">
-                            {qrState.loading ? (
-                              <div className="h-40 w-40 flex items-center justify-center text-black font-bold text-xs">
-                                <Loader2 className="h-6 w-6 animate-spin text-accent" />
-                                Carregando QR...
-                              </div>
-                            ) : qrState.code ? (
-                              <>
-                                <img src={qrState.code} alt="QR Code Evolution API" className="h-40 w-40 object-contain" />
-                                <span className="text-[10px] text-black font-semibold">Abra o WhatsApp &gt; Aparelhos Conectados &gt; Conectar</span>
-                              </>
-                            ) : null}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Exibe a URL de Webhook da Evolution API */}
-                    <div className="pt-3 border-t border-border-subtle space-y-1.5">
-                      <span className="text-[9px] font-bold text-text-secondary uppercase tracking-wider block">URL Webhook para plugar na Evolution API:</span>
-                      <div className="flex items-center gap-2 bg-bg-base border border-border-subtle rounded-lg p-2">
-                        <span className="text-[10px] text-text-tertiary select-all truncate flex-1 font-mono">{evolutionWebhookUrl}</span>
-                        <button
-                          onClick={() => copyToClipboard(evolutionWebhookUrl)}
-                          className="p-1 text-accent hover:text-accent-light cursor-pointer"
-                          title="Copiar URL"
-                        >
-                          <Clipboard className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
+        {activeTab === 'whatsapp' && isAdmin && <ChannelSettings projectId={projectId} initial={initialWhatsappInstances} ready={channelReady}/>}
 
         {/* ABA 8: COMERCIAIS E DISTRIBUIÇÃO */}
         {activeTab === 'comerciais' && (

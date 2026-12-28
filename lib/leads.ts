@@ -67,7 +67,7 @@ export async function createOrUpdateDeduplicatedLead(
     include: { pipeline: true }
   });
 
-  if (!stage) {
+  if (!stage || stage.pipeline.projectId !== projectId) {
     throw new Error('Estágio inválido.');
   }
 
@@ -91,12 +91,15 @@ export async function createOrUpdateDeduplicatedLead(
       });
     }
 
-    lead = await prisma.lead.findFirst({
+    const matches = await prisma.lead.findMany({
+      take: 2,
       where: {
         projectId,
         OR: conditions
       }
     });
+    if (matches.length > 1) throw new Error("Contatos divergentes. Revise o vínculo antes de continuar.");
+    lead = matches[0];
   }
 
   if (lead) {
@@ -213,27 +216,12 @@ export async function createOrUpdateDeduplicatedLead(
       }
     });
   } else {
-    await prisma.pipelineEntry.update({
-      where: {
-        leadId_pipelineId: {
-          leadId: lead.id,
-          pipelineId
-        }
-      },
-      data: {
-        stageId: data.stageId,
-        value: data.value !== undefined ? data.value : existingEntry.value,
-        status: 'ACTIVE',
-        lostStatusId: null
-      }
-    });
-
     await prisma.activity.create({
       data: {
         leadId: lead.id,
         userId: operatorUserId || null,
-        type: 'STATUS_CHANGE',
-        content: `Lead movimentado no funil "${stage.pipeline.name}" para o estágio "${stage.name}" via novo cadastro.`
+        type: 'LOG',
+        content: `Novo cadastro recebido em "${stage.pipeline.name}". A oportunidade anterior foi preservada.`
       }
     });
   }

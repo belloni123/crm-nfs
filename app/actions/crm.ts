@@ -1,7 +1,7 @@
 'use server';
 
 import { projectOpportunityFilters } from '@/lib/opportunity-query';
-import { opportunityStatus } from '@/lib/opportunity';
+import { stageOutcome, opportunityStatus } from '@/lib/opportunity';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { requireProjectAccess } from '@/lib/security';
@@ -121,9 +121,13 @@ export async function deletePipeline(projectId: string, pipelineId: string) {
     throw new Error('Não é possível excluir o único funil do projeto.');
   }
 
-  const pipeline = await prisma.pipeline.delete({
-    where: { id: pipelineId, projectId },
-  });
+  const pipeline = await prisma.$transaction(async tx=>{
+    const stages = await tx.stage.findMany({where:{pipelineId,pipeline:{projectId}}, select:{id:true}})
+    if (await tx.webhookEndpoint.count({where:{projectId,deletedAt:null,targetStageId:{in:stages.map(s=>s.id)}}})) throw new Error('Transfira os webhooks antes de excluir este funil.')
+    const safe=await tx.pipeline.findFirst({where:{id:pipelineId,projectId,pipelineEntries:{none:{}},forms:{none:{}},stages:{every:{pipelineEntries:{none:{}},forms:{none:{}}}}}})
+    if(!safe)throw new Error('Funil com oportunidades ou formulários vinculados.')
+    return tx.pipeline.delete({where:{id:pipelineId,projectId}})
+  },{isolationLevel:'Serializable'});
 
   revalidatePath(`/project/${projectId}/settings`);
   revalidatePath(`/project/${projectId}/kanban`);
@@ -156,6 +160,7 @@ export async function updateStage(projectId: string, stageId: string, data: { na
   const existing = await prisma.stage.findFirst({ where: { id: stageId, pipeline: { projectId } } });
   if (!existing) throw new Error('Estágio não encontrado.');
 
+  if (stageOutcome(existing.name)!==stageOutcome(data.name) && await prisma.pipelineEntry.count({where:{stageId}})) throw new Error('A alteração mudaria o resultado de oportunidades existentes.');
   const stage = await prisma.stage.update({
     where: { id: stageId },
     data: {
@@ -201,9 +206,12 @@ export async function deleteStage(projectId: string, stageId: string) {
     throw new Error('Estágio não encontrado.');
   }
 
-  await prisma.stage.delete({
-    where: { id: stageId },
-  });
+  await prisma.$transaction(async tx=>{
+    if (await tx.webhookEndpoint.count({where:{projectId,deletedAt:null,targetStageId:stageId}})) throw new Error('Transfira os webhooks antes de excluir este estágio.')
+    const safe=await tx.stage.findFirst({where:{id:stageId,pipeline:{projectId},pipelineEntries:{none:{}},forms:{none:{}}}})
+    if(!safe)throw new Error('Estágio com oportunidades ou formulários vinculados.')
+    await tx.stage.delete({where:{id:stageId}})
+  },{isolationLevel:'Serializable'});
 
   revalidatePath(`/project/${projectId}`);
   revalidatePath(`/project/${projectId}/settings`);
@@ -918,29 +926,7 @@ export async function createLead(
     // Uma inscrição simultânea pode ter criado o vínculo desde a primeira consulta.
     return { id: lead.id, duplicate: true as const };
   } else {
-    await prisma.pipelineEntry.update({
-      where: {
-        leadId_pipelineId: {
-          leadId: lead.id,
-          pipelineId
-        }
-      },
-      data: {
-        stageId: data.stageId,
-        value: data.value !== undefined ? data.value : existingEntry.value,
-        status: 'ACTIVE',
-        lostStatusId: null
-      }
-    });
-
-    await prisma.activity.create({
-      data: {
-        leadId: lead.id,
-        userId: user.id,
-        type: 'STATUS_CHANGE',
-        content: `Lead movimentado no funil "${stage.pipeline.name}" para o estágio "${stage.name}" via novo cadastro.`
-      }
-    });
+    await prisma.activity.create({data:{leadId:lead.id, userId:user.id,type:'LOG', content:'Novo cadastro recebido. Oportunidade preservada.'}})
   }
 
   revalidatePath(`/project/${projectId}`);
@@ -1930,29 +1916,7 @@ export async function importLeadsAction(
           }
         });
       } else {
-        await prisma.pipelineEntry.update({
-          where: {
-            leadId_pipelineId: {
-              leadId: lead.id,
-              pipelineId: targetPipelineId
-            }
-          },
-          data: {
-            stageId: targetStageId,
-            value: val || existingEntry.value,
-            status: 'ACTIVE',
-            lostStatusId: null
-          }
-        });
-
-        await prisma.activity.create({
-          data: {
-            leadId: lead.id,
-            userId: user.id,
-            type: 'LOG',
-            content: `Lead atualizado via importação CSV por ${user.name || user.email} no funil "${targetPipeline.name}".`
-          }
-        });
+        await prisma.activity.create({data:{leadId:lead.id,userId:user.id,type:'LOG',content:'Novo registro via CSV. Oportunidade preservada.'}})
       }
 
       if (row.customFields) {

@@ -1,3 +1,4 @@
+import {connectionReady} from '@/lib/channel';
 import React from 'react';
 import { requireProjectAccess } from '@/lib/security';
 import { 
@@ -28,16 +29,17 @@ export default async function ProjectSettingsPage({ params }: Props) {
   const { projectRole } = await requireProjectAccess(projectId);
 
   // 2. Busca dados de configurações no servidor
+  const admin = projectRole === "PROJECT_ADMIN";
   const pipelines = await getPipelines(projectId);
   const tags = await getTags(projectId);
   const origins = await getOrigins(projectId);
   const lostStatuses = await getLostStatuses(projectId);
   const customFieldDefs = await getCustomFieldDefinitions(projectId);
-  const webhooks = await getWebhookEndpoints(projectId);
-  const webhookLogs = await getWebhookLogs(projectId);
-  const whatsappInstances = await getWhatsAppInstances(projectId);
-  const members = await getProjectMembers(projectId);
-  const { apiKeyPrefix } = await getProjectApiKeyInfo(projectId);
+  const webhooks = admin ? await getWebhookEndpoints(projectId) : [];
+  const webhookLogs = admin ? await getWebhookLogs(projectId) : [];
+  const whatsappInstances = admin ? await getWhatsAppInstances(projectId) : [];
+  const members = admin ? await getProjectMembers(projectId) : [];
+  const { apiKeyPrefix } = admin ? await getProjectApiKeyInfo(projectId) : {apiKeyPrefix:null};
   const forms = await getForms(projectId);
 
   return (
@@ -51,7 +53,7 @@ export default async function ProjectSettingsPage({ params }: Props) {
       customFieldDefs={customFieldDefs}
       webhooks={webhooks as any}
       webhookLogs={webhookLogs as any}
-      whatsappInstances={whatsappInstances as any}
+      whatsappInstances={whatsappInstances} channelReady={connectionReady()}
       members={members as any}
       initialApiKeyPrefix={apiKeyPrefix}
       initialForms={forms as any}

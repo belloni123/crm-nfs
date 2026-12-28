@@ -1,239 +1,118 @@
-import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getPhoneVariants, isGenericWhatsAppName } from '@/lib/utils';
+import { lockEvent, reconcile, statusFor } from '@/lib/channel';
+import { timingSafeEqual } from 'node:crypto';
+import { NextResponse } from 'next/server';
 
-export async function POST(request: NextRequest) {
+const reply = (status = 200) => NextResponse.json({ success: status === 200 }, { status });
+export async function POST(request: Request) {
+  const secret = process.env.EVOLUTION_WEBHOOK_SECRET?.trim();
+  if (!secret) return reply(503);
+  const token = Buffer.from(
+    (
+      request.headers.get('webhook-authorization') ||
+      request.headers.get('authorization') ||
+      request.headers.get('apikey') ||
+      ''
+    ).replace(/^Bearer\s+/i, ''),
+  );
+  if (token.length !== Buffer.byteLength(secret) || !timingSafeEqual(token, Buffer.from(secret)))
+    return reply(401);
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body.instance !== 'string' || !body.data) return reply(400);
+  const event = String(body.event || 'messages.upsert')
+    .toLowerCase()
+    .replaceAll('_', '.');
   try {
-    // 0. Validação de segurança do Webhook (Evolution API)
-    const webhookSecret = process.env.EVOLUTION_WEBHOOK_SECRET;
-    if (webhookSecret) {
-      const authHeader = request.headers.get('webhook-authorization') || 
-                         request.headers.get('apikey') || 
-                         request.headers.get('Authorization');
-      
-      const token = authHeader?.replace(/^Bearer\s+/i, '');
-      if (token !== webhookSecret) {
-        return NextResponse.json(
-          { error: 'Não autorizado: Token de webhook inválido.' },
-          { status: 401 }
-        );
-      }
-    }
-
-    const body = await request.json();
-    console.log('Recebido webhook do WhatsApp:', JSON.stringify(body));
-
-    // A Evolution API envia eventos. O evento principal de mensagem recebida/enviada é "messages.upsert".
-    // Também tratamos se vier diretamente sem o envelope de evento.
-    const event = body.event;
-    const instanceName = body.instance;
-    const data = body.data;
-
-    if (!instanceName) {
-      return NextResponse.json({ error: 'Nome da instância não fornecido.' }, { status: 400 });
-    }
-
-    // 1. Busca a instância no banco de dados local
-    const instance = await prisma.whatsAppInstance.findUnique({
-      where: { instanceName },
+    const channel = await prisma.whatsAppInstance.findUnique({
+      where: { instanceName: body.instance },
+      select: { id: true, status: true, projectId: true },
     });
-
-    if (!instance) {
-      return NextResponse.json({ error: 'Instância não cadastrada no sistema.' }, { status: 404 });
-    }
-
-    // Tratamento de atualização de status da conexão (Evolution API webhook)
-    if (event === 'connection.update' || event === 'CONNECTION_UPDATE') {
-      const state = data?.state || data?.status;
-      const newStatus = state === 'open' ? 'CONNECTED' : 'DISCONNECTED';
-      await prisma.whatsAppInstance.update({
-        where: { id: instance.id },
-        data: { status: newStatus },
-      });
-      return NextResponse.json({ success: true, message: `Status da instância atualizado para ${newStatus}` });
-    }
-
-    // Só processa se o evento for de criação de mensagem ou se não houver evento (envio direto para testes)
-    if (event && event !== 'messages.upsert' && event !== 'messages.update' && event !== 'MESSAGES_UPSERT') {
-      return NextResponse.json({ success: true, message: `Evento ignorado: ${event}` });
-    }
-
-    if (!data) {
-      return NextResponse.json({ error: 'Dados da mensagem não fornecidos.' }, { status: 400 });
-    }
-
-    // Extrai informações da mensagem
-    const key = data.key;
-    if (!key) {
-      return NextResponse.json({ error: 'Chave da mensagem não fornecida.' }, { status: 400 });
-    }
-
-    const remoteId = key.id;
-    const remoteJid = key.remoteJid; // ex: "5511999999999@s.whatsapp.net"
-    const fromMe = key.fromMe || false;
-
-    if (!remoteJid) {
-      return NextResponse.json({ error: 'Remetente não fornecido.' }, { status: 400 });
-    }
-
-    // Ignora mensagens de grupo se não quisermos tratá-las
-    if (remoteJid.endsWith('@g.us')) {
-      return NextResponse.json({ success: true, message: 'Mensagens de grupo ignoradas.' });
-    }
-
-    const cleanPhone = remoteJid.split('@')[0].replace(/\D/g, '');
-    const pushName = data.pushName || data.verifiedName || null;
-
-    // Determina a direção da mensagem
-    const direction = fromMe ? 'OUTBOUND' : 'INBOUND';
-
-    // Determina o tipo e conteúdo da mensagem
-    let content = '';
-    let messageType = 'TEXT';
-    let mediaUrl = null;
-
-    const msg = data.message;
-    if (msg) {
-      if (msg.conversation) {
-        content = msg.conversation;
-      } else if (msg.extendedTextMessage?.text) {
-        content = msg.extendedTextMessage.text;
-      } else if (msg.imageMessage) {
-        content = msg.imageMessage.caption || 'Imagem';
-        messageType = 'IMAGE';
-        mediaUrl = msg.imageMessage.url || null;
-      } else if (msg.documentMessage) {
-        content = msg.documentMessage.title || msg.documentMessage.fileName || 'Documento';
-        messageType = 'DOCUMENT';
-        mediaUrl = msg.documentMessage.url || null;
-      } else if (msg.audioMessage) {
-        content = 'Áudio';
-        messageType = 'AUDIO';
-        mediaUrl = msg.audioMessage.url || null;
-      } else if (msg.videoMessage) {
-        content = msg.videoMessage.caption || 'Vídeo';
-        messageType = 'VIDEO';
-        mediaUrl = msg.videoMessage.url || null;
-      } else if (typeof msg === 'string') {
-        content = msg;
-      }
-    }
-
-    if (!content) {
-      content = data.message?.conversation || 
-                data.message?.extendedTextMessage?.text || 
-                data.message?.imageMessage?.caption || 
-                data.text || 
-                data.content || 
-                'Mensagem vazia ou tipo não suportado';
-    }
-
-    // 2. Busca um lead correspondente no projeto da instância pelo número de telefone usando variantes robustas
-    const whatsappVariants = getPhoneVariants(cleanPhone);
-    const matchedLead = await prisma.lead.findFirst({
-      where: {
-        projectId: instance.projectId,
-        phone: { in: whatsappVariants },
-      },
-    });
-
-    // 3. Encontra ou cria a conversa usando variantes do número de telefone
-    const phoneVariants = getPhoneVariants(cleanPhone);
-    let conversation = await prisma.conversation.findFirst({
-      where: {
-        instanceId: instance.id,
-        whatsappId: { in: phoneVariants },
-      },
-    });
-
-    const stablePushName = !fromMe && !isGenericWhatsAppName(pushName, cleanPhone, instance.name) ? pushName : null;
-    const fallbackContactName = matchedLead?.name || stablePushName;
-
-    if (!conversation && fallbackContactName) {
-      conversation = await prisma.conversation.findFirst({
-        where: {
-          instanceId: instance.id,
-          name: {
-            equals: fallbackContactName,
-            mode: 'insensitive',
-          },
-        },
-        orderBy: { lastMessageAt: 'desc' },
-      });
-    }
-
-    if (!conversation) {
-      // Prefer a matched lead or a stable contact name. Some Evolution payloads use non-phone
-      // WhatsApp IDs, so the name fallback keeps sent/received messages in one thread.
-      const conversationName = fallbackContactName || cleanPhone;
-
-      conversation = await prisma.conversation.create({
-        data: {
-          whatsappId: cleanPhone,
-          name: conversationName,
-          instanceId: instance.id,
-          leadId: matchedLead?.id || null,
-        },
-      });
-    } else {
-      // Atualiza o nome se tiver e o lead se tiver mudado / encontrado agora
-      const updateData: any = { lastMessageAt: new Date() };
-      const isGenericName = isGenericWhatsAppName(conversation.name, conversation.whatsappId, instance.name);
-
-      if (fallbackContactName && isGenericName) {
-        updateData.name = fallbackContactName;
-      }
-      if (!conversation.leadId && matchedLead) {
-        updateData.leadId = matchedLead.id;
-      }
-      conversation = await prisma.conversation.update({
-        where: { id: conversation.id },
-        data: updateData,
-      });
-    }
-
-    // 4. Salva a mensagem
-    // Verifica se a mensagem já existe para evitar duplicatas por reenvio
-    let message = null;
-    if (remoteId) {
-      message = await prisma.message.findFirst({
-        where: {
-          remoteId,
-          conversationId: conversation.id,
-        },
-      });
-    }
-
-    if (!message) {
-      message = await prisma.message.create({
-        data: {
-          remoteId,
-          content,
-          direction,
-          status: 'DELIVERED',
-          messageType,
-          mediaUrl,
-          senderName: pushName,
-          conversationId: conversation.id,
-        },
-      });
-
-      // 5. Registra atividade no lead se estiver vinculado
-      if (conversation.leadId) {
-        const excerpt = content.length > 60 ? content.substring(0, 57) + '...' : content;
-        await prisma.activity.create({
+    if (!channel) return reply(404);
+    const instanceId = channel.id;
+    if (event === 'connection.update') {
+      const state = body.data.state;
+      if (['open', 'close', 'connecting'].includes(state))
+        await prisma.whatsAppInstance.updateMany({
+          where: { id: instanceId, status: { not: 'ARCHIVED' } },
           data: {
-            leadId: conversation.leadId,
-            type: 'LOG',
-            content: `${direction === 'INBOUND' ? 'Recebido' : 'Enviado'} no WhatsApp: "${excerpt}"`,
+            status: state === 'open' ? 'CONNECTED' : state === 'connecting' ? 'CONNECTING' : 'DISCONNECTED',
           },
         });
-      }
+      return reply();
     }
-
-    return NextResponse.json({ success: true, messageId: message.id });
-  } catch (err: any) {
-    console.error('Erro no processamento do webhook do WhatsApp:', err);
-    return NextResponse.json({ error: 'Erro interno no servidor.', details: err.message }, { status: 500 });
+    if (!['messages.upsert', 'messages.update', 'send.message'].includes(event)) return reply();
+    for (const item of Array.isArray(body.data) ? body.data : [body.data]) {
+      const key = item?.key;
+      const remoteId = key?.id ?? item?.keyId ?? item?.id;
+      if (typeof remoteId !== 'string' || !remoteId || remoteId.length > 300) return reply(400);
+      if (event === 'messages.update') {
+        const status = statusFor(item.update?.status ?? item.status);
+        if (status && key?.fromMe !== false && item.fromMe !== false)
+          await prisma.$transaction(async (tx) => {
+            await lockEvent(tx, instanceId, remoteId);
+            await reconcile(tx, instanceId, remoteId, status);
+          });
+        continue;
+      }
+      const jid = key?.remoteJid;
+      if (typeof jid !== 'string' || typeof key.fromMe !== 'boolean') return reply(400);
+      if (!/^\d+@(lid|s\.whatsapp\.net)$/.test(jid)) continue;
+      const phone = jid.endsWith('@s.whatsapp.net') ? jid.split('@')[0] : null;
+      const whatsappId = phone || jid;
+      const m = item.message?.ephemeralMessage?.message || item.message;
+      const media = ['image', 'document', 'video', 'audio'].find((k) => m?.[k + 'Message']);
+      const part = media ? m[media + 'Message'] : null;
+      const content =
+        typeof m === 'string'
+          ? m
+          : (m?.conversation ??
+            m?.extendedTextMessage?.text ??
+            part?.caption ??
+            part?.fileName ??
+            (media ? '[' + media.toUpperCase() + ']' : null));
+      if (typeof content !== 'string' && !m) continue;
+      const name = !key.fromMe && typeof item.pushName === 'string' ? item.pushName.trim().slice(0, 100) : '';
+      await prisma.$transaction(async (tx) => {
+        await lockEvent(tx, instanceId, remoteId);
+        if (await tx.message.findFirst({ where: { remoteId, conversation: { instanceId } } })) return;
+        const match = phone
+          ? await tx.lead.findMany({
+              where: { projectId: channel.projectId, phone },
+              select: { id: true },
+              take: 2,
+            })
+          : [];
+        const chat = await tx.conversation.upsert({
+          where: { whatsappId_instanceId: { whatsappId, instanceId } },
+          create: {
+            whatsappId,
+            remoteJid: jid,
+            name: name || whatsappId,
+            instanceId,
+            leadId: match.length === 1 ? match[0].id : null,
+          },
+          update: { remoteJid: jid, lastMessageAt: new Date(), ...(name ? { name } : {}) },
+        });
+        const status = key.fromMe
+          ? (await reconcile(tx, instanceId, remoteId, 'ACCEPTED')).status
+          : 'DELIVERED';
+        await tx.message.create({
+          data: {
+            remoteId,
+            conversationId: chat.id,
+            direction: key.fromMe ? 'OUTBOUND' : 'INBOUND',
+            content: typeof content === 'string' && content ? content : '[Conteúdo não suportado]',
+            messageType: media?.toUpperCase() || 'TEXT',
+            mediaUrl: typeof part?.url === 'string' && part.url.startsWith('https://') ? part.url : null,
+            senderName: name || null,
+            status,
+          },
+        });
+      });
+    }
+    return reply();
+  } catch {
+    console.error('Falha ao processar evento WhatsApp');
+    return reply(500);
   }
 }

@@ -65,7 +65,8 @@ export const authOptions: NextAuthOptions = {
         if (session.user?.lgpdAccepted !== undefined) {
           token.lgpdAccepted = session.user.lgpdAccepted;
         }
-        return { ...token, ...session };
+        // Nunca aceitar identidade ou permissões enviadas pelo cliente.
+        return token;
       }
       
       return token;

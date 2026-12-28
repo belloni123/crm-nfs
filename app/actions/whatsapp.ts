@@ -1,384 +1,233 @@
 'use server';
-
 import { prisma } from '@/lib/prisma';
 import { requireProjectAccess } from '@/lib/security';
-import { getPhoneVariants } from '@/lib/utils';
-import { revalidatePath } from 'next/cache';
-import crypto from 'crypto';
+import { connectionReady, evolution, lockEvent, reconcile } from '@/lib/channel';
+import { randomUUID, createHash } from 'node:crypto';
 
-const EVOLUTION_API_URL = process.env.EVOLUTION_API_URL;
-const EVOLUTION_API_KEY = process.env.EVOLUTION_API_KEY;
-
-// ==========================================
-// GERENCIAMENTO DE INSTÂNCIAS
-// ==========================================
-
+const fields = { id: true, name: true, instanceName: true, status: true, type: true };
 export async function getWhatsAppInstances(projectId: string) {
   await requireProjectAccess(projectId);
-  
-  const instances = await prisma.whatsAppInstance.findMany({
+  return prisma.whatsAppInstance.findMany({
     where: { projectId },
+    select: fields,
     orderBy: { createdAt: 'desc' },
   });
-
-  // Sincroniza em tempo real o status com a Evolution API se estiver configurado
-  if (EVOLUTION_API_URL && EVOLUTION_API_KEY) {
-    try {
-      const updatedInstances = await Promise.all(
-        instances.map(async (inst) => {
-          if (inst.type !== 'WHATSAPP') return inst;
-          try {
-            const response = await fetch(`${EVOLUTION_API_URL}/instance/connectionState/${inst.instanceName}`, {
-              method: 'GET',
-              headers: {
-                'apikey': EVOLUTION_API_KEY,
-              },
-            });
-            if (response.ok) {
-              const data = await response.json();
-              const evolutionState = data.instance?.state;
-              const newStatus = evolutionState === 'open' ? 'CONNECTED' : 'DISCONNECTED';
-              
-              if (inst.status !== newStatus) {
-                const updated = await prisma.whatsAppInstance.update({
-                  where: { id: inst.id },
-                  data: { status: newStatus },
-                });
-                return updated;
-              }
-            }
-          } catch (err) {
-            console.error(`Erro ao sincronizar status da instância ${inst.instanceName}:`, err);
-          }
-          return inst;
-        })
-      );
-      return updatedInstances;
-    } catch (err) {
-      console.error('Erro na sincronização de instâncias:', err);
-    }
-  }
-
-  return instances;
 }
-
-export async function createWhatsAppInstance(projectId: string, name: string, type: string = 'WHATSAPP') {
+export async function manageChannel(
+  projectId: string,
+  id: string,
+  action: 'create' | 'verify' | 'pair' | 'archive' | 'restore',
+  name = '',
+) {
   await requireProjectAccess(projectId, 'PROJECT_ADMIN');
-
-  // Gera um nome único e token para a instância na Evolution API
-  const instanceName = `nfs_${projectId.substring(0, 8)}_${crypto.randomBytes(4).toString('hex')}`;
-  const token = crypto.randomBytes(16).toString('hex');
-
-  // 1. Cria a instância no banco de dados local
-  const instance = await prisma.whatsAppInstance.create({
-    data: {
-      name,
-      instanceName,
-      token,
-      status: 'DISCONNECTED',
-      type, // Salva o tipo (WHATSAPP, etc) para extensibilidade futura
-      projectId,
-    },
-  });
-
-  // 2. Tenta registrar a instância na Evolution API
-  if (EVOLUTION_API_URL && EVOLUTION_API_KEY && type === 'WHATSAPP') {
-    try {
-      const baseUrl = process.env.NEXTAUTH_URL || 'https://crm.nofrontscale.com.br';
-      
-      const response = await fetch(`${EVOLUTION_API_URL}/instance/create`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'apikey': EVOLUTION_API_KEY,
-        },
-        body: JSON.stringify({
-          instanceName: instanceName,
-          token: token,
-          qrcode: true,
-          sendPresence: true,
-          integration: 'WHATSAPP-BAILEYS',
-        }),
-      });
-
-      if (!response.ok) {
-        console.error('Falha ao criar instância na Evolution API REST:', await response.text());
-      } else {
-        // Configura o Webhook em uma chamada separada (Evolution API v2)
-        await fetch(`${EVOLUTION_API_URL}/webhook/set/${instanceName}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'apikey': EVOLUTION_API_KEY,
-          },
-          body: JSON.stringify({
-            webhook: {
-              enabled: true,
-              url: `${baseUrl}/api/webhooks/whatsapp`,
-              byEvents: false,
-              base64: false,
-              events: [
-                "MESSAGES_UPSERT",
-                "MESSAGES_UPDATE"
-              ]
-            }
-          }),
-        });
-      }
-    } catch (err) {
-      console.error('Erro de conexão ao tentar falar com Evolution API:', err);
-    }
-  }
-
-  revalidatePath(`/project/${projectId}/settings`);
-  return instance;
-}
-
-export async function getQRCode(projectId: string, instanceId: string) {
-  await requireProjectAccess(projectId);
-
-  const instance = await prisma.whatsAppInstance.findUnique({
-    where: { id: instanceId },
-  });
-
-  if (!instance || instance.projectId !== projectId) {
-    throw new Error('Instância não encontrada.');
-  }
-
-  if (!EVOLUTION_API_URL || !EVOLUTION_API_KEY) {
-    return { success: false, message: 'Evolution API não configurada no ambiente.' };
-  }
-
-  try {
-    const response = await fetch(`${EVOLUTION_API_URL}/instance/connect/${instance.instanceName}`, {
-      method: 'GET',
-      headers: {
-        'apikey': EVOLUTION_API_KEY,
+  if (action === 'create') {
+    if (!connectionReady() || !name.trim())
+      return { error: 'Configure a Evolution antes de cadastrar o número.' };
+    const created = await prisma.whatsAppInstance.create({
+      data: {
+        projectId,
+        instanceName: 'nfs_' + randomUUID(),
+        name: name.trim().slice(0, 80),
+        status: 'PROVISIONING',
       },
+      select: fields,
     });
-
-    if (!response.ok) {
-      return { success: false, message: 'Não foi possível obter o QR Code (Instância já conectada ou offline).' };
-    }
-
-    const data = await response.json();
-    
-    if (data.code || data.base64) {
-      return {
-        success: true,
-        qrcode: data.base64 || data.code,
-        status: 'CONNECTING',
-      };
-    }
-
-    return { success: true, qrcode: null, status: data.status || 'CONNECTED' };
-  } catch (err) {
-    console.error('Erro ao chamar conectar na Evolution API:', err);
-    return { success: false, message: 'Erro de rede ao conectar com Evolution API.' };
+    id = created.id;
   }
-}
-
-export async function deleteWhatsAppInstance(projectId: string, instanceId: string) {
-  await requireProjectAccess(projectId, 'PROJECT_ADMIN');
-
-  const instance = await prisma.whatsAppInstance.findUnique({
-    where: { id: instanceId },
+  const channel = await prisma.whatsAppInstance.findFirst({
+    where: { projectId, id, type: 'WHATSAPP' },
+    select: fields,
   });
-
-  if (!instance || instance.projectId !== projectId) {
-    throw new Error('Instância não encontrada.');
+  if (!channel) return { error: 'Canal não encontrado.' };
+  if (action === 'archive' || action === 'restore') {
+    await prisma.whatsAppInstance.update({
+      where: { id },
+      data: { status: action === 'archive' ? 'ARCHIVED' : 'DISCONNECTED' },
+    });
+    return {
+      info:
+        action === 'archive'
+          ? 'Canal arquivado no CRM. Sessão externa preservada.'
+          : 'Canal restaurado. Verifique a conexão.',
+    };
   }
-
-  // Deleta da Evolution API se for WhatsApp
-  if (EVOLUTION_API_URL && EVOLUTION_API_KEY && instance.type === 'WHATSAPP') {
-    try {
-      await fetch(`${EVOLUTION_API_URL}/instance/delete/${instance.instanceName}`, {
-        method: 'DELETE',
-        headers: {
-          'apikey': EVOLUTION_API_KEY,
+  if (channel.status === 'ARCHIVED' || !connectionReady()) return { error: 'Canal indisponível.' };
+  try {
+    const key = encodeURIComponent(channel.instanceName);
+    const check = () => evolution('/instance/connectionState/' + key);
+    let state = await check();
+    if (
+      state.status === 404 &&
+      (action === 'create' || channel.status === 'PROVISIONING' || action === 'pair')
+    ) {
+      const result = await evolution('/instance/create', {
+        instanceName: channel.instanceName,
+        integration: 'WHATSAPP-BAILEYS',
+        qrcode: false,
+      });
+      if (!result.ok)
+        return { error: 'A Evolution não confirmou o cadastro. Verifique o mesmo canal antes de repetir.' };
+      state = await check();
+    }
+    if (!state.ok || !state.data?.instance?.state)
+      return { error: 'Não foi possível confirmar o estado na Evolution.' };
+    if (action !== 'verify' || channel.status === 'PROVISIONING') {
+      const hook = await evolution('/webhook/set/' + key, {
+        webhook: {
+          enabled: true,
+          url: new URL('/api/webhooks/whatsapp', process.env.NEXTAUTH_URL).href,
+          byEvents: false,
+          base64: false,
+          headers: { 'webhook-authorization': process.env.EVOLUTION_WEBHOOK_SECRET },
+          events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'MESSAGES_UPDATE'],
         },
       });
-    } catch (err) {
-      console.error('Erro de rede ao deletar instância na Evolution API:', err);
+      if (!hook.ok) return { error: 'A Evolution não confirmou o webhook. Verifique a configuração.' };
     }
+    const connected = state.data.instance.state === 'open';
+    await prisma.whatsAppInstance.updateMany({
+      where: { id, status: { not: 'ARCHIVED' } },
+      data: { status: connected ? 'CONNECTED' : 'DISCONNECTED' },
+    });
+    if (connected || action === 'verify')
+      return { info: connected ? 'Sessão conectada.' : 'Sessão desconectada.' };
+    const qr = await evolution('/instance/connect/' + key);
+    const image = qr.data?.base64;
+    if (!qr.ok || typeof image !== 'string' || !image.startsWith('data:image/png;base64,'))
+      return { error: 'QR indisponível. Verifique o estado ou solicite outro código.' };
+    return { qr: image, channelId: id };
+  } catch {
+    return { error: 'Sem confirmação da Evolution. Verifique o canal antes de repetir.' };
   }
-
-  await prisma.whatsAppInstance.delete({
-    where: { id: instanceId },
-  });
-
-  revalidatePath(`/project/${projectId}/settings`);
-  return { success: true };
 }
 
-// ==========================================
-// CHATS, CONVERSAS E MENSAGENS
-// ==========================================
-
+const person = {
+  id: true,
+  name: true,
+  phone: true,
+  company: true,
+  origin: { select: { name: true } },
+  assignedUser: { select: { name: true } },
+  pipelineEntries: {
+    select: { status: true, stage: { select: { name: true } }, pipeline: { select: { name: true } } },
+  },
+};
 export async function getWhatsAppConversations(projectId: string) {
   await requireProjectAccess(projectId);
-
   return prisma.conversation.findMany({
-    where: {
-      instance: { projectId },
-    },
+    where: { instance: { projectId } },
     orderBy: { lastMessageAt: 'desc' },
     include: {
-      lead: {
-        select: { id: true, name: true, phone: true, company: true },
-      },
-      instance: {
-        select: { name: true, instanceName: true, type: true },
-      },
+      instance: { select: fields },
+      lead: { select: person },
       messages: {
-        orderBy: { createdAt: 'desc' },
+        where: { status: { not: 'ECHO_LINKED' } },
+        select: { id: true, content: true, direction: true, status: true },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 1,
       },
     },
   });
 }
-
-export async function getWhatsAppMessages(projectId: string, conversationId: string) {
+export async function getWhatsAppMessages(projectId: string, conversationId: string, before?: string) {
   await requireProjectAccess(projectId);
-
-  const conversation = await prisma.conversation.findUnique({
-    where: { id: conversationId },
-    include: { instance: true },
+  const { instanceId } = await prisma.conversation.findFirstOrThrow({
+    where: { id: conversationId, instance: { projectId } },
+    select: { instanceId: true },
   });
-
-  if (!conversation || conversation.instance.projectId !== projectId) {
-    throw new Error('Conversa não encontrada.');
-  }
-
-  return prisma.message.findMany({
-    where: { conversationId },
-    orderBy: { createdAt: 'asc' },
+  if (
+    before &&
+    !(await prisma.message.findFirst({ where: { id: before, conversationId }, select: { id: true } }))
+  )
+    throw Error('Página inválida.');
+  const rows = await prisma.message.findMany({
+    where: { conversationId, status: { not: 'ECHO_LINKED' }, conversation: { instance: { projectId } } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 40,
+    ...(before ? { cursor: { id: before }, skip: 1 } : {}),
   });
+  const receipts = await prisma.channelReceipt.findMany({
+    where: { instanceId, remoteId: { in: rows.flatMap((m) => (m.remoteId ? [m.remoteId] : [])) } },
+    select: { remoteId: true },
+  });
+  const verified = new Set(receipts.map((x) => x.remoteId));
+  return rows.reverse().map((m) => ({ ...m, confirmed: !!m.remoteId && verified.has(m.remoteId) }));
 }
-
 export async function sendWhatsAppMessage(
   projectId: string,
   conversationId: string,
   content: string,
-  messageType: string = 'TEXT',
-  mediaUrl: string | null = null
+  nonce: string,
+  media?: string,
 ) {
-  await requireProjectAccess(projectId);
-
-  const conversation = await prisma.conversation.findUnique({
-    where: { id: conversationId },
-    include: { instance: true },
+  const { user } = await requireProjectAccess(projectId);
+  const chat = await prisma.conversation.findFirst({
+    where: { id: conversationId, instance: { projectId, type: 'WHATSAPP', status: 'CONNECTED' } },
+    include: { instance: { select: fields } },
   });
-
-  if (!conversation || conversation.instance.projectId !== projectId) {
-    throw new Error('Conversa não encontrada.');
-  }
-
-  const instance = conversation.instance;
-
-  // 1. Cria a mensagem no banco de dados local com o tipo e a URL da mídia informados
-  const message = await prisma.message.create({
-    data: {
-      content,
-      direction: 'OUTBOUND',
-      status: 'SENT',
-      messageType,
-      mediaUrl,
-      conversationId: conversation.id,
-    },
+  if (!chat || !connectionReady()) return 'BLOCKED';
+  if (!chat.remoteJid || !/^\d{8,15}@s\.whatsapp\.net$/.test(chat.remoteJid)) return 'UNVERIFIED';
+  if (!content.trim() || content.length > 4096 || !/^[-a-f0-9]{36}$/i.test(nonce)) return 'INVALID';
+  const match = media?.match(
+    /^data:(image\/(?:jpeg|png|webp)|audio\/(?:mpeg|wav|ogg|mp4)|application\/pdf);base64,([a-zA-Z0-9+/=]+)$/,
+  );
+  if (media && (!match || match[2].length > 6990508)) return 'INVALID';
+  const mime = match?.[1];
+  const kind = mime?.startsWith('image') ? 'image' : mime?.startsWith('audio') ? 'audio' : 'document';
+  const id = createHash('sha256')
+    .update(JSON.stringify([projectId, user.id, conversationId, nonce]))
+    .digest('hex');
+  const stored = await prisma.message.createMany({
+    data: [
+      {
+        id,
+        conversationId,
+        content,
+        status: 'SENDING',
+        messageType: media ? kind.toUpperCase() : 'TEXT',
+        direction: 'OUTBOUND',
+        mediaUrl: media,
+      },
+    ],
+    skipDuplicates: true,
   });
-
-  // Atualiza a conversa
-  await prisma.conversation.update({
-    where: { id: conversation.id },
-    data: { lastMessageAt: new Date() },
-  });
-
-  // 2. Envia via REST API da Evolution se for WhatsApp
-  if (EVOLUTION_API_URL && instance.type === 'WHATSAPP') {
-    try {
-      const cleanPhone = conversation.whatsappId.replace(/\D/g, '');
-      const apiKey = instance.token || EVOLUTION_API_KEY || '';
-
-      let endpoint = '';
-      const payload: any = {
-        number: cleanPhone,
-        options: {
-          delay: 1000,
-          presence: 'composing',
-          linkPreview: false,
-        },
-      };
-
-      if (messageType === 'TEXT') {
-        endpoint = `/message/sendText/${instance.instanceName}`;
-        payload.text = content;
-      } else {
-        endpoint = `/message/sendMedia/${instance.instanceName}`;
-        
-        let mediatype = 'document';
-        let mimetype = 'application/pdf';
-        if (messageType === 'IMAGE') {
-          mediatype = 'image';
-          mimetype = 'image/png';
-        } else if (messageType === 'AUDIO') {
-          mediatype = 'audio';
-          mimetype = 'audio/mp3';
-        } else if (messageType === 'VIDEO') {
-          mediatype = 'video';
-          mimetype = 'video/mp4';
-        }
-
-        if (mediaUrl) {
-          const ext = mediaUrl.split('.').pop()?.split('?')[0].toLowerCase();
-          if (ext === 'png') mimetype = 'image/png';
-          else if (ext === 'jpg' || ext === 'jpeg') mimetype = 'image/jpeg';
-          else if (ext === 'gif') mimetype = 'image/gif';
-          else if (ext === 'webp') mimetype = 'image/webp';
-          else if (ext === 'mp3') mimetype = 'audio/mpeg';
-          else if (ext === 'wav') mimetype = 'audio/wav';
-          else if (ext === 'ogg') mimetype = 'audio/ogg';
-          else if (ext === 'mp4') mimetype = 'video/mp4';
-          else if (ext === 'pdf') mimetype = 'application/pdf';
-        }
-
-        payload.mediatype = mediatype;
-        payload.mimetype = mimetype;
-        payload.caption = messageType === 'IMAGE' ? content : '';
-        payload.media = mediaUrl || '';
-        payload.fileName = content || (messageType === 'IMAGE' ? 'imagem.png' : messageType === 'AUDIO' ? 'audio.mp3' : 'documento.pdf');
-      }
-
-      const response = await fetch(`${EVOLUTION_API_URL}${endpoint}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'apikey': apiKey,
-        },
-        body: JSON.stringify(payload),
+  if (!stored.count) return (await prisma.message.findUnique({ where: { id } }))?.status || 'UNKNOWN';
+  const number = chat.remoteJid.split('@')[0];
+  const payload = match
+    ? { number, mediatype: kind, mimetype: mime, media: match[2], fileName: content }
+    : { number, text: content };
+  let status = 'UNKNOWN';
+  try {
+    const res = await evolution(
+      '/message/' + (media ? 'sendMedia' : 'sendText') + '/' + encodeURIComponent(chat.instance.instanceName),
+      payload,
+    );
+    const remoteId = res.data?.key?.id;
+    if (res.ok && typeof remoteId === 'string' && remoteId) {
+      return await prisma.$transaction(async (tx) => {
+        await lockEvent(tx, chat.instanceId, remoteId);
+        const result = await reconcile(tx, chat.instanceId, remoteId, 'ACCEPTED');
+        // A mensagem do aparelho pode chegar antes da confirmação REST.
+        await tx.message.update({
+          where: { id },
+          data: result.message ? { status: 'ECHO_LINKED', remoteId } : { status: result.status, remoteId },
+        });
+        await tx.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: new Date() } });
+        return result.status;
       });
-
-      if (response.ok) {
-        const result = await response.json();
-        if (result.key?.id) {
-          await prisma.message.update({
-            where: { id: message.id },
-            data: { remoteId: result.key.id },
-          });
-        }
-      } else {
-        console.error('Erro ao enviar mensagem na Evolution API REST:', await response.text());
-      }
-    } catch (err) {
-      console.error('Erro de rede ao enviar mensagem via Evolution API:', err);
     }
+    if ([400, 401, 403, 404, 413, 422, 429].includes(res.status)) status = 'FAILED';
+  } catch {
+    status = 'UNKNOWN';
   }
-
-  revalidatePath(`/project/${projectId}/inbox`);
-  return message;
+  await prisma.message.updateMany({ where: { id, status: 'SENDING' }, data: { status } });
+  return status;
 }
-
-export async function associateLeadToConversation(projectId: string, conversationId: string, leadId: string | null) {
+export async function associateLeadToConversation(
+  projectId: string,
+  conversationId: string,
+  leadId: string | null,
+) {
   await requireProjectAccess(projectId);
 
   const conversation = await prisma.conversation.findUnique({
@@ -410,11 +259,10 @@ export async function associateLeadToConversation(projectId: string, conversatio
     },
   });
 
-  revalidatePath(`/project/${projectId}/inbox`);
   return updatedConversation;
 }
 
-export async function startWhatsAppConversation(projectId: string, leadId: string) {
+export async function startWhatsAppConversation(projectId: string, leadId: string, channelId?: string) {
   await requireProjectAccess(projectId);
 
   // 1. Busca o lead e valida
@@ -435,45 +283,45 @@ export async function startWhatsAppConversation(projectId: string, leadId: strin
     return { success: false, message: 'Telefone do lead inválido.' };
   }
 
-  // 2. Busca a primeira instância de WhatsApp ativa (conectada) do projeto
-  const instance = await prisma.whatsAppInstance.findFirst({
-    where: { 
-      projectId, 
-      status: 'CONNECTED',
-      type: 'WHATSAPP'
-    },
-  });
-
-  if (!instance) {
-    return { success: false, message: 'Nenhuma conexão de WhatsApp ativa neste projeto. Vá em Configurações > Conexões WhatsApp para conectar.' };
-  }
-
-  // 3. Verifica se a conversa já existe usando variantes do telefone
-  const phoneVariants = getPhoneVariants(cleanPhone);
-  let conversation = await prisma.conversation.findFirst({
+  const channels = await prisma.whatsAppInstance.findMany({
+    select: fields,
     where: {
-      instanceId: instance.id,
-      whatsappId: { in: phoneVariants },
+      projectId,
+      id: channelId,
+      status: 'CONNECTED',
+      type: 'WHATSAPP',
     },
   });
 
-  // 4. Se não existe, cria a conversa
-  if (!conversation) {
-    conversation = await prisma.conversation.create({
-      data: {
-        whatsappId: cleanPhone,
-        name: lead.name,
-        instanceId: instance.id,
-        leadId: lead.id,
-      },
-    });
-  } else if (!conversation.leadId) {
-    // Se a conversa existia mas não estava vinculada ao lead, vincula agora
-    conversation = await prisma.conversation.update({
-      where: { id: conversation.id },
-      data: { leadId: lead.id },
-    });
+  if (channels.length > 1) return { success: false, message: 'Escolha um canal.', channels };
+  const instance = channels[0];
+  if (!instance) {
+    return {
+      success: false,
+      message:
+        'Nenhuma conexão de WhatsApp ativa neste projeto. Vá em Configurações > Conexões WhatsApp para conectar.',
+    };
   }
 
-  return { success: true, conversationId: conversation.id };
+  const number =
+    !lead.phone.trim().startsWith('+') && /^\d{10,11}$/.test(cleanPhone) ? '55' + cleanPhone : cleanPhone;
+  if (!/^\d{8,15}$/.test(number)) return { success: false, message: 'Revise o telefone do lead.' };
+  const chat = await prisma.conversation.upsert({
+    where: { whatsappId_instanceId: { whatsappId: number, instanceId: instance.id } },
+    create: {
+      whatsappId: number,
+      name: lead.name,
+      instanceId: instance.id,
+      leadId,
+      remoteJid: number + '@s.whatsapp.net',
+    },
+    update: {},
+  });
+  if (chat.leadId && chat.leadId !== leadId)
+    return { success: false, message: 'Telefone vinculado a outro lead. Revise a conversa.' };
+  await prisma.conversation.update({
+    where: { id: chat.id, OR: [{ leadId: null }, { leadId }] },
+    data: { leadId, remoteJid: number + '@s.whatsapp.net' },
+  });
+  return { success: true, conversationId: chat.id };
 }

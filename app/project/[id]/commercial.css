@@ -270,3 +270,80 @@
 @media(max-height:700px) {
   .nf-board:has(.nf-controls.expanded) {min-height:630px}
 }
+.wa {color:var(--fg);font-size:14px;line-height:1.5;min-width:0}
+.wa.inbox{display:grid;grid-template-columns:clamp(254px,21vw,348px) minmax(0,1fr) clamp(245px,20vw,340px);height:100dvh;overflow:hidden;position:relative}
+.wa :is(button,.attach,a){display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;font-size:13px;font-weight:550;border-radius:9px;border:1px solid var(--line);padding:9px 12px;line-height:1.35}
+.wa :is(button,.attach,a):hover:not(:disabled){background:var(--soft)}
+.wa :is(button,input):disabled{opacity:.5;cursor:not-allowed}
+.wa button.primary{background:var(--lime);color:#12200b;border-color:transparent}
+.wa button.primary:hover:not(:disabled){background:#c0fd9c}
+.wa .bar,.wa h2,.wa .search{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.wa .spread{justify-content:space-between}
+.wa h1{font-size:23px;letter-spacing:-.6px;font-weight:690}
+.wa h2{font-size:17px;font-weight:650;letter-spacing:-.3px}
+.wa :is(small,.sub){color:var(--sub);font-size:13px}
+.wa .lime,.wa summary{color:var(--strong)}
+.wa input,.wa textarea,.wa select,.wa .search{width:100%;background:var(--base);border-radius:9px;padding:10px 12px;border:1px solid var(--line);font-size:14px;min-width:0}
+.wa .search{flex-wrap:nowrap;padding-block:0;color:var(--sub)}
+.wa .search input,.wa .compose textarea{background:none;padding-inline:0;color:var(--fg);border:0}
+.wa .warn{color:var(--gold);font-size:13px}
+.wa .cap{letter-spacing:1.3px;text-transform:uppercase;font-size:11px;color:var(--sub);font-weight:650}
+.wa :is(.queue,.record,.head){background:var(--surface)}
+.wa .queue{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.wa .tools{display:grid;gap:12px;padding:21px 18px 12px}
+.wa .people{overflow-y:auto;padding:0 10px 18px}
+.wa .contact{display:flex;width:100%;text-align:left;padding:15px 10px;gap:11px;border:1px solid transparent;font-weight:400;align-items:flex-start;margin:4px 0}
+.wa .contact[aria-pressed=true]{background:var(--tint);border-color:color-mix(in srgb,var(--lime) 22%,transparent)}
+.wa .person{flex:1;min-width:0}
+.wa .person .bar{flex-wrap:nowrap}
+.wa .person b{font-size:14px;font-weight:620}
+.wa .person small{font-size:12px;white-space:nowrap}
+.wa :is(.person b,.excerpt,.person>small){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+.wa .excerpt{color:var(--sub);margin:5px 0 9px;font-size:14px}
+.wa .avatar{border-radius:50%;width:38px;height:38px;display:grid;place-items:center;background:var(--soft);color:var(--blue);font-weight:600;flex:none}
+.wa .contact[aria-pressed=true] .avatar{color:var(--strong);background:var(--base)}
+.wa .thread{overflow-y:auto;display:flex;flex-direction:column;min-width:0}
+.wa .head{padding:17px 20px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.wa .history{padding:15px 5%;flex:1;min-height:180px;overflow:auto;display:flex;flex-direction:column;gap:12px}
+.wa .day{font-size:12px;text-align:center;margin:4px auto 17px;color:var(--sub)}
+.wa .bubble{padding:12px 15px 8px;border-radius:4px 15px 15px;background:var(--soft);max-width:85%;width:fit-content;overflow-wrap:anywhere;font-size:15px;white-space:pre-wrap}
+.wa .bubble.mine{border-radius:15px 4px 15px 15px;background:var(--tint);margin-left:auto}
+.wa .bubble small{display:block;text-align:right;margin-top:5px;font-size:11px}
+.wa .bubble img{max-height:215px}
+.wa audio{max-width:100%}
+.wa .editor{padding:0 4% 18px;display:grid;gap:10px;flex:none}
+.wa .compose,.wa .wolf,.wa .next,.settings-wa section,.wa dialog{background:var(--raised);border:1px solid var(--line);border-radius:14px;padding:15px}
+.wa .wolf{background:color-mix(in srgb,var(--tint) 70%,var(--base));border-color:color-mix(in srgb,var(--lime) 30%,var(--line))}
+.wa .wolf .sub{margin:8px 0}
+.wa .wolf .sub svg{display:inline;margin-right:4px}
+.wa .wolf blockquote{border-left:2px solid var(--strong);padding-left:13px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:155px;overflow:auto;font-size:15px;margin:13px 0 16px}
+.wa .wolf button{border-color:color-mix(in srgb,var(--strong) 33%,var(--line))}
+.wa .compose textarea{padding:3px;resize:vertical;max-height:180px;font-size:15px}
+.wa .attach{position:relative;overflow:hidden}
+.wa .attach input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.wa .attach:focus-within{outline:2px solid var(--strong)}
+.wa .record{padding:22px 19px;border-left:1px solid var(--line);overflow:auto;overflow-wrap:anywhere}
+.wa .record h3{font-size:16px;margin-top:24px;font-weight:630}
+.wa .record small{display:block;margin:18px 0 4px}
+.wa .record button{margin:7px 0}
+.wa .stage{color:var(--blue);font-weight:520}
+.wa .next{margin:24px 0 12px}
+.wa .next :is(p,button){margin-top:10px;width:100%}
+.wa .next p{color:var(--sub)}
+.wa details{margin-top:15px}
+.wa summary{cursor:pointer;font-weight:540}
+.wa details p{margin-top:12px;color:var(--sub)}
+.wa dialog{margin:auto;width:min(93%,410px);padding:22px;color:var(--fg)}
+.wa dialog::backdrop{background:#0009}
+.wa form,.settings-wa{display:grid;gap:14px}
+.wa form label{display:grid;gap:5px}
+.wa .empty{grid-column:2/-1;align-self:center;justify-self:center;text-align:center;display:grid;justify-items:center;gap:14px;max-width:370px;color:var(--sub);padding:18px}
+.wa .empty svg,.wa .empty a,.settings-wa h2 svg{color:var(--strong)}
+.wa .mobile,.wa .showlead{display:none}
+.settings-wa h2:not(:first-child){border-top:1px solid var(--line);padding-top:24px}
+.settings-wa section{display:grid;gap:13px;overflow-wrap:anywhere}
+.settings-wa p{color:var(--sub)}
+.settings-wa .bar input{flex:1;min-width:175px}
+@media(max-width:1240px){.wa.inbox{grid-template-columns:270px minmax(0,1fr)}.wa .showlead{display:flex}.wa .record{display:none}.wa .record.showing{display:block;position:absolute;inset:0 0 0 auto;width:min(338px,100%);box-shadow:-20px 0 80px #0006;z-index:3}}
+@media(max-width:960px){.wa.inbox{height:calc(100dvh - 54px)}}
+@media(max-width:740px){.wa.inbox{grid-template-columns:minmax(0,1fr)}.wa .mobile{display:flex}.wa .empty,.wa.chatting .queue,.wa .head .avatar{display:none}.wa .head{padding:10px}.wa .editor{padding:0 10px 12px}.wa .compose,.wa .wolf{padding:11px}.wa .history{padding:10px 14px}.wa :is(button,.attach){padding:9px}.wa .bar{gap:6px}.wa .compose textarea{font-size:16px}.wa .head h2{font-size:15px}}

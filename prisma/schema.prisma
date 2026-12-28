@@ -27,6 +27,7 @@ model User {
 }
 
 model Project {
+  wolfConfig WolfConfig?
   id                       String                  @id @default(uuid())
   name                     String
   description              String?
@@ -279,6 +280,7 @@ model WhatsAppInstance {
 }
 
 model Conversation {
+  remoteJid String?
   id            String           @id @default(uuid())
   whatsappId    String // phone number
   name          String
@@ -352,4 +354,20 @@ model CalendarIntegration {
   updatedAt    DateTime  @updatedAt
 
   @@unique([userId, provider])
+}
+
+model WolfConfig {
+  projectId String @id
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  credential String
+  model String
+  updatedAt DateTime @updatedAt
+}
+
+model ChannelReceipt {
+  instanceId String
+  remoteId String
+  status String
+  updatedAt DateTime @updatedAt
+  @@id([instanceId, remoteId])
 }
