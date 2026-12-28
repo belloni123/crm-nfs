@@ -1,3 +1,4 @@
+export const sharedDecision = /\b(?:meu|minha|nosso|nossa)\s+s[oó]ci[oa]\b|(?:consultar|alinhar|conversar|decidir|aprovar|falar)\b.{0,32}\bs[oó]ci[oa]s?\b|diretoria|diretor|decisor|meu chefe/i;
 export type Advice = { message: string; privateTip: string; task: string };
 export function localGuide(text: string, other = false): Advice {
   const t = text
@@ -18,7 +19,7 @@ export function localGuide(text: string, other = false): Advice {
       privateTip: 'Investigue se a dúvida é sobre orçamento ou sobre a entrega antes de negociar.',
       task: 'Revisar a objeção de preço e conferir se houve resposta',
     };
-  if (/soci[oa]|diretoria|decisor|meu chefe/.test(t))
+  if (sharedDecision.test(t))
     return {
       message: other
         ? 'Ajudaria marcarmos uma conversa com todos que vão participar da decisão?'

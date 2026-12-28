@@ -336,6 +336,7 @@ test('Meu Vendedor isola projetos, exige teste e limita tentativas em concorrên
   assert.ok('error' in (await ask('Claude')));
   const attempts = await Promise.all([ask('Groq'), ask('Groq')]);
   assert.equal(attempts.filter((r) => 'text' in r).length, 1);
+  assert.ok(attempts.some((r) => 'error' in r && r.error?.includes('Cota diária da equipe esgotada')));
   const updated = await sellerState(projectId);
   assert.equal(updated.policy?.enabled, false);
   assert.ok(await setAutomatic(projectId, true, updated.policy!.version));
@@ -346,7 +347,8 @@ test('Meu Vendedor isola projetos, exige teste e limita tentativas em concorrên
   assert.ok('text' in (await ask('Groq')));
   assert.equal((await sellerState(projectId)).used, 5);
   process.env.CRM_TEST_USER_ID = regular;
-  assert.ok('error' in (await ask('Groq')));
+  const paused = await ask('Groq');
+  assert.ok('error' in paused && paused.error?.includes('pausada'));
   assert.ok(await saveSellerConfig(projectId, form, 10, channel.id));
   delete process.env.CRM_AI_OWNER_ID;
   delete process.env.NOFRONT_GROQ_API_KEY;

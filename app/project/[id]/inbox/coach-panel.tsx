@@ -125,7 +125,9 @@ export function CoachPanel({
         if (
           remote &&
           r.error &&
-          /IA local|cota diária|retida para revisão|não confirmou a resposta/.test(r.error)
+          /IA local|cota |limite de chamadas|limite do provedor|retida para revisão|não confirmou a resposta/i.test(
+            r.error,
+          )
         ) {
           const fallback = await suggest(
             project,
@@ -211,7 +213,7 @@ export function CoachPanel({
     wait('Transcrevendo o áudio…');
     try {
       const r = await transcribeVoice(project, id, last, voice, !localSpeech);
-      if (r.text) edit(r.text);
+      if ('text' in r) edit(r.text);
       else warn(r.error || 'Confira o áudio.');
     } catch {
       warn('Não consegui transcrever. Digite a parte importante.');

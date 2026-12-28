@@ -142,7 +142,12 @@ export async function answerWithAI(
   local = false,
   provider: Provider = 'OpenAI',
 ) {
-  const seed = coach ? guide(query, coach.goal, coach.draft, coach.alternate) : null;
+  const previous = history
+    .filter((line) => line.startsWith('Cliente — '))
+    .slice(-2)
+    .map((line) => line.slice('Cliente — '.length))
+    .join(' ');
+  const seed = coach ? guide(query, coach.goal, coach.draft, coach.alternate, previous) : null;
   const payload = {
     model: 'gpt-4.1-mini',
     store: false,
@@ -340,6 +345,22 @@ export async function reserveSellerCall(
     if (!current || current.version !== version) return;
     const auth = await tx.wolfConfig.findUnique({ where: { projectId } });
     if (!auth || !Object.hasOwn(models, provider) || providerFor(auth.model) !== provider) return;
+    if (!exempt) {
+      if (!current.dailyLimit)
+        return { error: 'Cota da equipe pausada pelo Superadmin. O guia de vendas continua disponível.' };
+      const used = await tx.sellerRun.count({
+        where: { projectId, ...teamCalls, createdAt: { gte: dayStart() } },
+      });
+      if (used >= current.dailyLimit)
+        return {
+          error:
+            'Cota diária da equipe esgotada (' +
+            used +
+            ' de ' +
+            current.dailyLimit +
+            '). Renovação à meia-noite UTC.',
+        };
+    }
     if (provider === 'Groq') {
       if (!process.env.NOFRONT_GROQ_API_KEY?.trim() || !eventId.startsWith('groq:')) return;
       const grant = decryptWebhookHeaders(auth.credential);
@@ -347,15 +368,11 @@ export async function reserveSellerCall(
       await projectLock(tx, 'shared-groq-budget');
       const count = (gte: Date) =>
         tx.sellerRun.count({ where: { eventId: { startsWith: 'groq:' }, createdAt: { gte } } });
-      if (!exempt && ((await count(dayStart())) >= 90 || (await count(new Date(Date.now() - 60000))) >= 8))
-        return;
+      if (!exempt && (await count(dayStart())) >= 90)
+        return { error: 'Cota compartilhada da Groq esgotada. Renovação à meia-noite UTC.' };
+      if (!exempt && (await count(new Date(Date.now() - 60000))) >= 8)
+        return { error: 'Limite de chamadas por minuto da Groq atingido. Tente de novo em um minuto.' };
     }
-    if (
-      !exempt &&
-      (await tx.sellerRun.count({ where: { projectId, ...teamCalls, createdAt: { gte: dayStart() } } })) >=
-        current.dailyLimit
-    )
-      return;
     const rows = await tx.sellerRun.createMany({
       data: [{ projectId, eventId, conversationId, status: 'PROCESSING' }],
       skipDuplicates: true,
@@ -400,6 +417,7 @@ export async function generate(
     provider,
     actor,
   );
+  if (typeof reservation === 'object') return reservation;
   if (!reservation)
     return { error: 'Confira a conexão da API e a cota diária. Nenhuma nova chamada realizada.' };
   try {

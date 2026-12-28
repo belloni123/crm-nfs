@@ -90,6 +90,7 @@ export async function transcribeVoice(
       if (!policy) return { error: 'Configure a API do projeto.' };
       const id = randomUUID();
       const key = await reserveSellerCall(projectId, policy.version, id, conversationId);
+      if (typeof key === 'object') return key;
       if (!key) return { error: 'Confira a conexão e o limite diário.' };
       event = id;
       text = await transcribeApi(audio.bytes, audio.type, decryptWebhookHeaders(key).key);

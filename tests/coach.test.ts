@@ -66,3 +66,23 @@ test('transcrição só envia o arquivo solicitado e pede português', async (t)
   assert.equal(await transcribeApi(Buffer.from('OggS'), 'audio/ogg', 'simulated'), 'Preciso pensar.');
   await assert.rejects(transcribeApi(Buffer.from('file'), 'application/pdf', 'simulated'));
 });
+
+test('curiosidade sobre o público do CRM não indica uso nem decisão conjunta', async (t) => {
+  const history = 'É um CRM para os sócios usarem nos negócios deles?';
+  const reply = guide('Legal!', 'reply', '', false, history);
+  assert.match(reply.message, /acompanham/);
+  assert.doesNotMatch(reply.privateTip, /decisão compartilhada/i);
+  assert.doesNotMatch(guide(history, 'reply', '', false).message, /avaliar.*juntos/);
+  assert.match(guide('Vou consultar os sócios', 'reply', '', false).message, /juntos/);
+  t.mock.method(globalThis, 'fetch', async (_url: string, opts: RequestInit) => {
+    const payload = JSON.parse(String(opts.body));
+    assert.equal(JSON.parse(payload.input).modeloDeAbordagem, reply.message);
+    assert.match(payload.instructions, /Não presuma uso do produto/);
+    return Response.json({ status: 'completed', output: [] });
+  });
+  await answerWithAI('simulated', 'Legal!', [], ['Cliente — ' + history, 'Vendedor — É isso!'], {
+    goal: 'reply',
+    alternate: false,
+    draft: '',
+  });
+});

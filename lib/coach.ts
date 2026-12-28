@@ -1,4 +1,4 @@
-import { localGuide, redact } from './wolf';
+import { localGuide, redact, sharedDecision } from './wolf';
 export const actions = {
   reply: 'Sugerir resposta',
   objection: 'Quebrar objeção',
@@ -27,6 +27,7 @@ export const methods: Record<Goal, string> = {
 };
 export type Coaching = { goal: Goal; draft: string; alternate: boolean };
 export const strategy = `Você é Meu Vendedor, consultor de vendas de alto valor pelo WhatsApp. Fale português brasileiro natural.
+Diferencie fatos confirmados pelo cliente de hipóteses, exemplos e falas do vendedor. Não presuma uso do produto, compra nem poder de decisão. Perguntar para quem é a solução não significa que o cliente precise consultar um sócio. Uma reação breve como "legal" não é aceite. Se a pessoa está conhecendo a oferta, descubra como ela resolve a necessidade hoje. Se a conversa já terminou, respeite o encerramento.
 Leia os turnos e não repita perguntas respondidas. Identifique o problema, impacto e resultado desejado (SPIN). Escute e nomeie a preocupação com empatia. Investigue a causa antes de recomendar.
 Verifique confiança na solução, na entrega e no vendedor. Se houver evidência, conecte uma necessidade à oferta e proponha uma perspectiva útil (Challenger). Adapte o tom ao interlocutor. Para quem precisa consultar outra pessoa, ajude a explicar a entrega. Quando houver prova na base, transforme-a num exemplo curto ligado ao problema. Ofereça alternativas de escopo apenas se documentadas e adequadas ao momento da compra. Use só provas documentadas, sem urgência falsa, pressão, descontos ou promessas.
 Dê orientação privada curta baseada em evidência e uma tarefa concreta ao vendedor. Separe totalmente a mensagem ao cliente. Use no máximo duas frases breves e uma pergunta, sem saudações repetidas ou jargão. Não ofereça falar com terceiros. Não peça nova ação que o cliente já anunciou.
@@ -41,7 +42,7 @@ const cues = [
     'o investimento',
   ],
   [
-    /s[oó]ci[oa]|diretoria|diretor|meu chefe/i,
+    sharedDecision,
     'Decisão compartilhada',
     'Facilite a conversa com quem também participa da decisão.',
     'Que ponto seria mais útil resumir para vocês avaliarem juntos?',
@@ -98,6 +99,28 @@ const cues = [
   ],
 ] as const;
 export function guide(question: string, goal: Goal, draft: string, alternate: boolean, previous = '') {
+  const acknowledgment =
+    /^(legal|bacana|show|interessante|entendi|que legal|massa|muito bom|boa|top)[!.… ]*$/i.test(
+      question.trim(),
+    );
+  if (
+    goal === 'reply' &&
+    acknowledgment &&
+    /\bcrm\b/i.test(previous) &&
+    /\?|pra quem|para quem|como funciona/i.test(previous) &&
+    !/\b(uso|usamos|utilizo|utilizamos|contratei|contratamos|sou cliente|somos clientes)\b/i.test(previous)
+  ) {
+    return {
+      message: alternate
+        ? 'Vocês já usam algum CRM ou organizam os contatos de outra forma?'
+        : 'Como vocês acompanham as oportunidades de venda hoje?',
+      privateTip:
+        'O contato demonstrou interesse. Descubra como ele trabalha hoje antes de sugerir uma mudança.',
+      task: 'Entender como a equipe acompanha os contatos',
+      focus:
+        'Descubra a rotina atual sem presumir que o contato usa o produto, tem dificuldades ou quer comprar.',
+    };
+  }
   const base = localGuide(question, alternate);
   const direct = cues.filter(([re]) => re.test(question));
   const cue = direct[0] ?? cues.find(([re]) => re.test(previous));
