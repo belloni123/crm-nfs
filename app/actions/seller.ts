@@ -1,4 +1,5 @@
 'use server';
+import { hasFullAI, teamCalls } from '@/lib/ai-access';
 import { models, providerFor, projectCap, type Provider } from '@/lib/seller-providers';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
@@ -11,7 +12,7 @@ import { dayStart, generate, projectLock, contextFor } from '@/lib/seller';
 const admin = (id: string) => requireProjectAccess(id, 'PROJECT_ADMIN');
 const reset = { enabled: false, tested: false, version: { increment: 1 } };
 export async function sellerState(projectId: string) {
-  await admin(projectId);
+  const { user } = await admin(projectId);
   const [project, sources, policy, credentials, used, logs] = await Promise.all([
     prisma.project.findUniqueOrThrow({ where: { id: projectId }, select: { name: true } }),
     prisma.sellerSource.findMany({
@@ -21,7 +22,7 @@ export async function sellerState(projectId: string) {
     }),
     prisma.sellerPolicy.findUnique({ where: { projectId } }),
     prisma.wolfConfig.findUnique({ where: { projectId }, select: { model: true } }),
-    prisma.sellerRun.count({ where: { projectId, createdAt: { gte: dayStart() } } }),
+    prisma.sellerRun.count({ where: { projectId, ...teamCalls, createdAt: { gte: dayStart() } } }),
     prisma.sellerRun.findMany({
       where: { projectId },
       orderBy: { createdAt: 'desc' },
@@ -31,6 +32,7 @@ export async function sellerState(projectId: string) {
   ]);
   return {
     name: project.name,
+    full: await hasFullAI(user),
     policy,
     sources,
     provider: providerFor(credentials?.model),
@@ -159,8 +161,8 @@ export async function saveSellerConfig(
   const provider = String(payload.get('provider') ?? 'OpenAI') as Provider;
   if (!Object.hasOwn(models, provider)) return 'Selecione uma IA válida.';
   const key = String(payload.get('credential') || '').trim();
-  if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 500)
-    return 'Selecione entre 1 e 500 chamadas por dia.';
+  if (!Number.isInteger(dailyLimit) || dailyLimit < 0 || dailyLimit > 500)
+    return 'Selecione entre 0 e 500 chamadas por dia.';
   if (
     channelId &&
     !(await prisma.whatsAppInstance.findFirst({
@@ -172,7 +174,6 @@ export async function saveSellerConfig(
   if (shared) {
     if (key || payload.get('consent') !== 'yes') return 'Autorize o uso da Groq para este projeto.';
     if (!process.env.NOFRONT_GROQ_API_KEY?.trim()) return 'Aguardando a chave da No Front.';
-    if (dailyLimit > projectCap) return 'Limite máximo de 10 chamadas por dia.';
   } else if (
     key &&
     !(provider === 'Claude' ? /^sk-ant-[A-Za-z0-9_-]{12,500}$/ : /^sk-(?!ant-)[A-Za-z0-9_-]{12,500}$/).test(
@@ -188,6 +189,9 @@ export async function saveSellerConfig(
   const values = { channelId: channelId || null, dailyLimit };
   return prisma.$transaction(async (tx) => {
     await projectLock(tx, projectId);
+    const current = await tx.sellerPolicy.findUnique({ where: { projectId } });
+    if (dailyLimit !== (current?.dailyLimit ?? projectCap))
+      return 'A cota é definida no Superadmin. Atualize a página.';
     if (!credential && !(await tx.wolfConfig.findFirst({ where: { projectId, model: models[provider] } })))
       return 'Informe a chave do projeto.';
     if (credential) {
@@ -197,7 +201,7 @@ export async function saveSellerConfig(
     await tx.sellerPolicy.upsert({
       where: { projectId },
       create: { projectId, ...values },
-      update: { ...values, ...reset },
+      update: { channelId: values.channelId, ...reset },
     });
     return '';
   });
@@ -219,6 +223,7 @@ export async function setAutomatic(projectId: string, enabled: boolean, version:
     if (enabled) {
       if ((await tx.wolfConfig.findUnique({ where: { projectId } }))?.model === models.Groq)
         return 'Groq disponível apenas para sugestões.';
+      if (policy.dailyLimit === 0) return 'A cota do projeto está pausada.';
       if (!policy.tested || !policy.channelId || policy.version !== version)
         return 'Execute um teste com a configuração atual.';
       const channel = await tx.whatsAppInstance.findFirst({
@@ -241,10 +246,21 @@ export async function simulateSeller(
   useApi: boolean,
   provider: Provider = 'OpenAI',
 ) {
-  await admin(projectId);
+  const { user } = await admin(projectId);
   if (!question.trim() || question.length > 900) return { error: 'Use uma pergunta de até 900 caracteres.' };
   if (useApi === true)
-    return generate(projectId, question, 'TEST', undefined, undefined, [], undefined, undefined, provider);
+    return generate(
+      projectId,
+      question,
+      'TEST',
+      undefined,
+      undefined,
+      [],
+      undefined,
+      undefined,
+      provider,
+      user,
+    );
   const ref = (await contextFor(projectId, question))[0];
   return ref
     ? { source: ref.source, text: ref.body }

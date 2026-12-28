@@ -1,4 +1,6 @@
-import { models, providerFor, projectCap, type Provider } from '@/lib/seller-providers';
+import { hasFullAI, ownerPrefix, teamCalls } from './ai-access';
+import type { CRMUser } from './security';
+import { models, providerFor, type Provider } from '@/lib/seller-providers';
 import { decryptWebhookHeaders } from './webhooks';
 import { prisma } from './prisma';
 import { strategy, methods, actions, guide, type Coaching } from './coach';
@@ -328,7 +330,10 @@ export async function reserveSellerCall(
   eventId: string,
   conversationId?: string,
   provider: Provider = 'OpenAI',
+  actor?: CRMUser,
 ) {
+  const exempt = provider === 'Groq' && eventId.startsWith(ownerPrefix) && (await hasFullAI(actor));
+  if (eventId.startsWith(ownerPrefix) && !exempt) return;
   return prisma.$transaction(async (tx) => {
     await projectLock(tx, projectId);
     const current = await tx.sellerPolicy.findUnique({ where: { projectId } });
@@ -336,22 +341,19 @@ export async function reserveSellerCall(
     const auth = await tx.wolfConfig.findUnique({ where: { projectId } });
     if (!auth || !Object.hasOwn(models, provider) || providerFor(auth.model) !== provider) return;
     if (provider === 'Groq') {
-      if (
-        !process.env.NOFRONT_GROQ_API_KEY?.trim() ||
-        !eventId.startsWith('groq:') ||
-        current.dailyLimit > projectCap
-      )
-        return;
+      if (!process.env.NOFRONT_GROQ_API_KEY?.trim() || !eventId.startsWith('groq:')) return;
       const grant = decryptWebhookHeaders(auth.credential);
       if (!grant.consent || !grant.acceptedAt || grant.projectId !== projectId) return;
       await projectLock(tx, 'shared-groq-budget');
       const count = (gte: Date) =>
         tx.sellerRun.count({ where: { eventId: { startsWith: 'groq:' }, createdAt: { gte } } });
-      if ((await count(dayStart())) >= 90 || (await count(new Date(Date.now() - 60000))) >= 8) return;
+      if (!exempt && ((await count(dayStart())) >= 90 || (await count(new Date(Date.now() - 60000))) >= 8))
+        return;
     }
     if (
-      (await tx.sellerRun.count({ where: { projectId, createdAt: { gte: dayStart() } } })) >=
-      current.dailyLimit
+      !exempt &&
+      (await tx.sellerRun.count({ where: { projectId, ...teamCalls, createdAt: { gte: dayStart() } } })) >=
+        current.dailyLimit
     )
       return;
     const rows = await tx.sellerRun.createMany({
@@ -371,13 +373,14 @@ export async function generate(
   expectedVersion?: number,
   coach?: Coaching,
   provider: Provider = 'OpenAI',
+  actor?: CRMUser,
 ) {
   if (kind === 'AUTO') {
     const auth = await prisma.wolfConfig.findUnique({ where: { projectId }, select: { model: true } });
     provider = providerFor(auth?.model) ?? 'OpenAI';
     if (provider === 'Groq') return { error: 'Apenas sugestões manuais.' };
   }
-  if (provider === 'Groq') eventId = 'groq:' + eventId;
+  if (provider === 'Groq') eventId = ((await hasFullAI(actor)) ? ownerPrefix : 'groq:') + eventId;
   const stop = escalation(query);
   if (stop) return { error: 'Encaminhe esta conversa para uma pessoa.' };
   const policy = await prisma.sellerPolicy.findUnique({ where: { projectId } });
@@ -389,7 +392,14 @@ export async function generate(
   );
   if (!refs.length && !coach)
     return { error: 'Sem informação suficiente na base ativa. Encaminhe para a equipe.' };
-  const reservation = await reserveSellerCall(projectId, policy.version, eventId, conversationId, provider);
+  const reservation = await reserveSellerCall(
+    projectId,
+    policy.version,
+    eventId,
+    conversationId,
+    provider,
+    actor,
+  );
   if (!reservation)
     return { error: 'Confira a conexão da API e a cota diária. Nenhuma nova chamada realizada.' };
   try {

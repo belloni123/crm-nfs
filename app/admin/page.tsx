@@ -1,3 +1,4 @@
+import {hasFullAI} from '@/lib/ai-access';
 import React from 'react';
 import { redirect } from 'next/navigation';
 import { getSession, type CRMUser } from '@/lib/security';
@@ -20,7 +21,8 @@ export default async function AdminPage() {
   const projects = await getProjects();
 
   return (
-    <AdminPanel 
+    <AdminPanel
+      canManageAI={await hasFullAI(session.user as CRMUser)}
       initialUsers={users as any} 
       initialProjects={projects as any} 
     />

@@ -66,11 +66,12 @@ interface Project {
 }
 
 interface AdminPanelProps {
+  canManageAI: boolean;
   initialUsers: User[];
   initialProjects: Project[];
 }
 
-export function AdminPanel({ initialUsers, initialProjects }: AdminPanelProps) {
+export function AdminPanel({ canManageAI, initialUsers, initialProjects }: AdminPanelProps) {
   const [activeTab, setActiveTab] = useState<'projects' | 'users'>('projects');
   
   // Lista local para refletir mudanças sem recarregar a página inteira
@@ -305,6 +306,7 @@ export function AdminPanel({ initialUsers, initialProjects }: AdminPanelProps) {
           </p>
         </div>
         <div className="flex items-center gap-4">
+          {canManageAI && <Link href="/admin/ia" className="bg-accent text-black rounded-lg font-semibold text-xs px-4 py-2">Limites de IA</Link>}
           <Link
             href="/project"
             className="px-4 py-2 text-xs font-semibold text-text-secondary hover:text-white bg-glass-2 border border-border-subtle hover:border-text-secondary rounded-lg transition-all"

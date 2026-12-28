@@ -1,3 +1,4 @@
+import { changeLimit, getLimits } from '../app/actions/ai-limits';
 // Execute via tsx somente em PostgreSQL local descartável com o esquema completo.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -199,6 +200,19 @@ test('Meu Vendedor isola projetos, exige teste e limita tentativas em concorrên
   const doc = (await sellerState(projectId)).sources.find((s) => s.active)!;
   await assert.rejects(readSource(other, doc.id));
   assert.ok(await saveSource(other, { ...source, id: doc.id, previous: doc.updatedAt.toISOString() }));
+  const owner = randomUUID();
+  await db.user.create({
+    data: { id: owner, role: 'SUPERADMIN', email: owner + '@example.invalid', passwordHash: '-' },
+  });
+  process.env.CRM_AI_OWNER_ID = owner;
+  const regular = process.env.CRM_TEST_USER_ID!;
+  await assert.rejects(getLimits());
+  await assert.rejects(changeLimit(projectId, 100, 10));
+  process.env.CRM_TEST_USER_ID = owner;
+  assert.equal(await changeLimit(projectId, 3, 10), true);
+  assert.equal(await changeLimit(projectId, 50, 10), false);
+  assert.equal((await getLimits()).projects.find((p) => p.id === other)?.limit, 10);
+  process.env.CRM_TEST_USER_ID = regular;
   const payload = new FormData();
   payload.set('credential', key);
   assert.ok(await saveSellerConfig(other, payload, 10, channel.id));
@@ -300,11 +314,14 @@ test('Meu Vendedor isola projetos, exige teste e limita tentativas em concorrên
   assert.equal(sent, 2);
   assert.equal((await sellerState(projectId)).used, 3);
   assert.equal(mock.mock.callCount(), 5);
+  process.env.CRM_TEST_USER_ID = owner;
+  assert.equal(await changeLimit(projectId, 5, 3), true);
+  process.env.CRM_TEST_USER_ID = regular;
   const form = new FormData();
   form.set('provider', 'Claude');
-  assert.ok(await saveSellerConfig(projectId, form, 10, ''));
+  assert.ok(await saveSellerConfig(projectId, form, 5, ''));
   form.set('credential', 'sk-ant-credential-for-test');
-  assert.equal(await saveSellerConfig(projectId, form, 10, ''), '');
+  assert.equal(await saveSellerConfig(projectId, form, 5, ''), '');
   const ask = (p: 'OpenAI' | 'Claude' | 'Groq') =>
     simulateSeller(projectId, 'Qual o preço da mentoria?', true, p);
   assert.ok('error' in (await ask('OpenAI')));
@@ -324,6 +341,14 @@ test('Meu Vendedor isola projetos, exige teste e limita tentativas em concorrên
   assert.ok(await setAutomatic(projectId, true, updated.policy!.version));
   assert.equal(mock.mock.callCount(), 7);
   assert.equal(sent, 2);
+  process.env.CRM_TEST_USER_ID = owner;
+  assert.equal(await changeLimit(projectId, 0, 5), true);
+  assert.ok('text' in (await ask('Groq')));
+  assert.equal((await sellerState(projectId)).used, 5);
+  process.env.CRM_TEST_USER_ID = regular;
+  assert.ok('error' in (await ask('Groq')));
+  assert.ok(await saveSellerConfig(projectId, form, 10, channel.id));
+  delete process.env.CRM_AI_OWNER_ID;
   delete process.env.NOFRONT_GROQ_API_KEY;
   await saveSource(projectId, {
     ...source,

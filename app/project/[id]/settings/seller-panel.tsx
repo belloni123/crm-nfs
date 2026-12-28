@@ -65,8 +65,7 @@ export function SellerPanel({
   const [result, show] = useState<{ text: string; source: string; api: boolean }>();
   const modal = useRef<HTMLDialogElement>(null);
   const key = useRef<HTMLInputElement>(null);
-  const [limit, setLimit] = useState(20),
-    [channel, setChannel] = useState('');
+  const [channel, setChannel] = useState('');
   useEffect(() => {
     let current = true;
     sellerState(projectId)
@@ -74,7 +73,7 @@ export function SellerPanel({
         if (current) {
           setState(s);
           choose(s.provider ?? 'Groq');
-          setLimit(s.policy?.dailyLimit || 10);
+
           setChannel(s.policy?.channelId || '');
         }
       })
@@ -98,11 +97,12 @@ export function SellerPanel({
   const reload = async () => setState(await sellerState(projectId));
   if (!state) return <p role="status">{error || 'Carregando a base…'}</p>;
   const policy = state.policy;
+  const limit = policy?.dailyLimit ?? 10;
   const active = state.sources.filter((s) => s.active).length;
   const enabled = !!policy?.enabled;
   const connected = ready && channels.some((c) => c.id === policy?.channelId && c.status === 'CONNECTED');
   const canEnable = !!(active && connected && policy?.tested && state.configured);
-  const unsaved = channel !== (policy?.channelId || '') || limit !== (policy?.dailyLimit || 10);
+  const unsaved = channel !== (policy?.channelId || '');
   function open(data: Material) {
     notify('');
     edit(data);
@@ -296,7 +296,9 @@ export function SellerPanel({
         <section>
           <div className="bar spread">
             <strong>{state.provider ? 'Configurado · ' + state.provider : 'Conectar uma IA'}</strong>
-            <span className="sub">{state.used} chamadas hoje</span>
+            <span className="sub">
+              Equipe · {state.used} de {limit} hoje
+            </span>
           </div>
           <p className="sub">
             Escolha uma IA para toda a equipe deste projeto. Na conversa, abra Meu Vendedor, clique em Gerar e
@@ -330,7 +332,6 @@ export function SellerPanel({
                 onChange={(e) => {
                   choose(e.target.value as Provider);
                   notify('');
-                  if (e.target.value === 'Groq') setLimit(Math.min(10, limit));
                 }}
               >
                 <option value="Groq">Groq · Cota gratuita da No Front</option>
@@ -345,7 +346,11 @@ export function SellerPanel({
             {provider === 'Groq' ? (
               <>
                 <strong>
-                  {state.groqReady ? 'Até 10 chamadas diárias por projeto' : 'Aguardando a chave da No Front'}
+                  {state.groqReady
+                    ? state.full
+                      ? 'Seu usuário tem acesso completo à Groq. Valem os limites do provedor.'
+                      : 'Cota compartilhada da No Front'
+                    : 'Aguardando a chave da No Front'}
                 </strong>
                 <p className="sub">
                   Somente texto. A cota compartilhada pode acabar antes do seu limite. Sem troca automática
@@ -417,17 +422,12 @@ export function SellerPanel({
                   </select>
                 </label>
               )}
-              <label>
-                Limite diário
-                <input
-                  required
-                  type="number"
-                  min={1}
-                  max={provider === 'Groq' ? 10 : 500}
-                  value={limit || ''}
-                  onChange={(e) => setLimit(Number(e.target.value))}
-                />
-              </label>
+              <div>
+                <strong>
+                  {limit === 0 ? 'Cota da equipe pausada' : limit + ' chamadas por dia para a equipe'}
+                </strong>
+                <p className="sub">Limite definido no Superadmin para todo o projeto.</p>
+              </div>
             </div>
             <div className="bar">
               <p className="sub">Testes e tentativas contam no limite. Renovação à meia-noite UTC.</p>
@@ -474,7 +474,7 @@ export function SellerPanel({
                 Respostas automáticas
               </strong>
               <span className="sub">
-                {state.used} / {policy?.dailyLimit || 10} chamadas hoje
+                {state.used} / {limit} chamadas hoje
               </span>
             </div>
             {enabled && (

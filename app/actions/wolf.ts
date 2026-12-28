@@ -35,7 +35,7 @@ async function loadThread(projectId: string, conversationId: string, expected: s
     select: { id: true },
   });
   if ((last?.id || '') !== expected) return null;
-  return { ...chat, local: localSeller(projectId, access.user.id) };
+  return { ...chat, actor: access.user, local: localSeller(projectId, access.user.id) };
 }
 const changed = 'A conversa mudou ou está indisponível. Atualize antes de tentar novamente.';
 export async function canUseDraft(
@@ -182,6 +182,7 @@ export async function suggest(
             undefined,
             coach,
             provider,
+            chat.actor,
           );
     if (!('text' in r)) return { error: r.error || 'Sem resposta disponível.' };
     if (!(await loadThread(projectId, conversationId, expected))) return { error: changed };
