@@ -39,7 +39,7 @@ O recurso de produção usa `docker-compose.yml`. O boot executa somente migrati
 
 Variáveis obrigatórias:
 
-- `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` e `DATABASE_URL`;
+- Configure `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` e `DATABASE_URL` somente em execução no Coolify. Sem `DATABASE_URL`, o serviço web monta a conexão a partir das três variáveis do Postgres.
 - `NEXTAUTH_URL` e `NEXTAUTH_SECRET`;
 - `WEBHOOK_ENCRYPTION_KEY`, usada para criptografar headers de webhooks de saída.
 

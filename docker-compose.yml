@@ -22,8 +22,7 @@ services:
     container_name: nfs-crm-app
     restart: always
     environment:
-      # DATABASE_URL vem da imagem, alimentada pelo build secret do Coolify. Não
-      # declare uma string vazia aqui: ela sobrescreveria o valor da imagem.
+      DATABASE_URL: ${DATABASE_URL:-}
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
